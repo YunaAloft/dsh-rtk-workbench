@@ -78,7 +78,7 @@
     "compression"
   ],
   "dshTarget": "0.2.2-rc.5",
-  "dshRtkVersion": "1.2.1",
+  "dshRtkVersion": "1.3.0",
   "peerDependenciesMeta": {
     "@deepseek-ai/cordis": {
       "optional": true

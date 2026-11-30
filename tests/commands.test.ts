@@ -88,6 +88,65 @@ describe('/rtk command handler', () => {
     expect(text).toContain('patched:')
   })
 
+  it('prefers getAll over schemas when the host exposes both', async () => {
+    const handler = makeHandler(baseConfig(), {
+      ctx: {
+        tools: {
+          getAll: () => [{ name: 'bash' }],
+          schemas: () => {
+            throw new Error('schemas must not be called when getAll exists')
+          },
+        },
+      },
+    })
+    const outcome = await handler.handle({ rawInput: ' tools ', agent: {} })
+    const text = outcome.kind === 'success' ? (outcome.text ?? '') : ''
+    expect(text).toContain('bash')
+    expect(text).not.toContain('ops_bash')
+    expect(text).not.toContain('source     : config')
+  })
+
+  it('falls back to schemas when getAll throws on a host that still exposes both', async () => {
+    const handler = makeHandler({ ...baseConfig(), compressTools: ['other'] }, {
+      ctx: {
+        tools: {
+          getAll: () => {
+            throw new Error('TOOL_COMPOSITION_ERROR')
+          },
+          schemas: () => [{ name: 'bash' }, { name: 'other' }],
+        },
+      },
+    })
+    const outcome = await handler.handle({ rawInput: ' tools ', agent: {} })
+    const text = outcome.kind === 'success' ? (outcome.text ?? '') : ''
+    expect(text).toContain('other')
+    expect(text).not.toContain('source     : config')
+  })
+
+  it('falls back to configured tools and labels the source when the host list throws', async () => {
+    const handler = makeHandler(baseConfig(), {
+      ctx: {
+        tools: {
+          getAll: () => {
+            throw new Error('TOOL_COMPOSITION_ERROR')
+          },
+        },
+      },
+    })
+    const outcome = await handler.handle({ rawInput: ' tools ', agent: {} })
+    const text = outcome.kind === 'success' ? (outcome.text ?? '') : ''
+    expect(text).toContain('source     : config (host tool list unavailable)')
+    expect(text).toContain('ops_bash')
+  })
+
+  it('falls back to configured tools when the host exposes no list API', async () => {
+    const handler = makeHandler(baseConfig(), { ctx: { tools: {} } })
+    const outcome = await handler.handle({ rawInput: ' tools ', agent: {} })
+    const text = outcome.kind === 'success' ? (outcome.text ?? '') : ''
+    expect(text).toContain('source     : config (host tool list unavailable)')
+    expect(text).toContain('ops_bash')
+  })
+
   it('toggles a switch by mutating the live config', async () => {
     const config = baseConfig()
     const handler = makeHandler(config)
@@ -227,7 +286,7 @@ describe('/rtk command handler', () => {
     const outcome = await makeHandler(baseConfig()).handle({ rawInput: 'gain', agent: {} })
     const text = outcome.kind === 'success' ? (outcome.text ?? '') : ''
     expect(text).toContain('ok')
-    expect(text).toContain('rtk 1.2.1 的 rtk-wide 统计有两个已知偏差')
+    expect(text).toContain('rtk 1.3.0 的 rtk-wide 统计有两个已知偏差')
     expect(text).toContain('以 /rtk status 为准')
   })
 })

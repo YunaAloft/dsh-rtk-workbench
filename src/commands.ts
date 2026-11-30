@@ -25,6 +25,44 @@ export interface CommandsLike {
   }): () => void
 }
 
+/**
+ * Structural view of the host tool registry across host generations.
+ *
+ * DSH `0.2.3-alpha.3` removed `ToolsService.schemas()` and added `getAll()`;
+ * older hosts only have `schemas()`. Keeping the shape here avoids importing a
+ * second host type baseline for a single name list.
+ */
+interface HostToolList {
+  schemas?(scope?: unknown): Array<{ name: string }>
+  getAll?(scope?: unknown): ReadonlyArray<{ name: string }>
+}
+
+/**
+ * Tool names the host reports for one agent, preferring the newer `getAll()`.
+ *
+ * @param tools - the host's tool service (`ctx.tools`), viewed structurally.
+ * @param agent - the calling agent scope; `undefined` selects the global list.
+ * @returns names, or `undefined` when the host offers neither API or throws.
+ */
+function hostToolNames(tools: unknown, agent: unknown): string[] | undefined {
+  const host = tools as HostToolList
+  if (typeof host.getAll === 'function') {
+    try {
+      return host.getAll(agent).map((tool) => tool.name)
+    } catch {
+      // A failing newer API must not hide a working older one.
+    }
+  }
+  if (typeof host.schemas === 'function') {
+    try {
+      return host.schemas(agent).map((schema) => schema.name)
+    } catch {
+      return undefined
+    }
+  }
+  return undefined
+}
+
 /** Everything `/rtk` reports on or mutates. */
 export interface CommandContext {
   readonly ctx: Context
@@ -76,7 +114,7 @@ export const COMMAND_HINT = 'help · status · on/off <switch>'
 
 /** Appended to `/rtk gain` output; remove once rtk ships #5111 and #5125. */
 const GAIN_CAVEAT =
-  'rtk 1.2.1 的 rtk-wide 统计有两个已知偏差：shadow 规则把 stderr 记成节省；headline 只对输入 token 限幅。本会话数字以 /rtk status 为准。'
+  'rtk 1.3.0 的 rtk-wide 统计有两个已知偏差：shadow 规则把 stderr 记成节省；headline 只对输入 token 限幅。本会话数字以 /rtk status 为准。'
 
 export const HELP = [
   'rtk-workbench — /rtk <subcommand>',
@@ -226,13 +264,12 @@ export function createCommandHandler(context: CommandContext) {
   }
 
   async function tools(agent: unknown): Promise<CommandOutcome> {
-    let names: string[] = []
-    try {
-      names = ctx.tools.schemas(agent as never).map((schema) => schema.name)
-    } catch {
-      names = []
+    let names = hostToolNames(ctx.tools, agent) ?? []
+    let fromConfig = false
+    if (names.length === 0) {
+      names = [...new Set([...config.shellTools, ...config.rewriteTools])]
+      fromConfig = true
     }
-    if (names.length === 0) names = [...new Set([...config.shellTools, ...config.rewriteTools])]
     const wildcard = config.compressTools.includes('*')
     const rows = names
       .map((name) => ({ name, decision: decideTool(name, config) }))
@@ -242,6 +279,7 @@ export function createCommandHandler(context: CommandContext) {
       .filter((row) => row.decision.rewrite || (row.decision.compress && !wildcard))
       .sort((a, b) => a.name.localeCompare(b.name))
     const lines: string[] = []
+    if (fromConfig) lines.push('source     : config (host tool list unavailable)', '')
     for (const { name, decision } of rows) {
       const marks = [decision.layer, decision.rewrite ? 'rewrite' : '', decision.compress ? 'compress' : ''].filter(
         (mark) => mark !== '',

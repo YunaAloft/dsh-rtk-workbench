@@ -1,8 +1,8 @@
 # dsh-rtk-workbench 参考手册
 
-> 本文对应 1.3.1；已发布版本以 npm / GitHub tag 为准。
+> 本文对应 1.3.2；已发布版本以 npm / GitHub tag 为准。
 
-适用：DSH `0.2.2-rc.5`（`dshTarget`；兼容线 `0.2.x`）、rtk `1.2.1`、Node `^22.19.0 || >=24`。安装后需要重启 `dsh web`（bundle 变更不是刷新页面）。
+适用：DSH `0.2.2-rc.5`（`dshTarget`；兼容线 `0.2.x`）、rtk `1.3.0`、Node `^22.19.0 || >=24`。安装后需要重启 `dsh web`（bundle 变更不是刷新页面）。
 
 ## 1. 安装与验证
 
@@ -29,7 +29,7 @@ dsh plugin --profile <profile> add dsh-rtk-workbench
 | `/rtk tools` | 工具识别明细：`canonical`（官方名）、`alias`（如 `ops_bash`）、`explicit`（仅被显式列出） |
 | `/rtk explain <命令>` | 为什么这条命令会/不会被改写：本地预过滤（方言、排除表、熔断、`command`/`builtin`/`exec` 跳过）+ `rtk hook check` 的正式判定 |
 | `/rtk doctor` | 逐项自检：二进制、`pipeline show/validate/status`、`methods`、`trust`、`hook claude` 往返、recall |
-| `/rtk gain` | 转发 `rtk gain`：rtk 全库统计（不是本会话）；本会话请看 `status` 的 `session` 行。插件在输出末尾追加一行口径提示（rtk 1.2.1 的 shadow/headline 已知偏差）；引擎修复 #5111/#5125 后移除 |
+| `/rtk gain` | 转发 `rtk gain`：rtk 全库统计（不是本会话）；本会话请看 `status` 的 `session` 行。插件在输出末尾追加一行口径提示（rtk 1.3.0 的 shadow/headline 已知偏差）；引擎修复 #5111/#5125 后移除 |
 | `/rtk recall <hash>` | 在宿主进程里恢复 rtk 省略的原文；模型 shell 被沙箱隔离时用它 |
 | `/rtk on\|off <rewrite\|compress\|ui>` | 开关；`rewrite`/`compress` 只对本会话生效（`/rtk off compress` 可用来排查另一个结果变换器），`ui` 会写回 profile 配置并**持久**（重启后保持），直到 `/rtk on ui` |
 | `/rtk help [topic]` | 命令列表；`topic` 可取 `pipeline`、`sandbox`、`recovery`、`config` |
@@ -114,15 +114,17 @@ lifetime   : 2 831 compressions, ~1.2M tok saved since 2026-11-05
 | 组件 | 版本 |
 |---|---|
 | DeepSeek Harness | `0.2.2-rc.5`（`dshTarget`；运行期同版验证） |
-| rtk | `1.2.1`（内置；`dshRtkVersion`） |
+| rtk | `1.3.0`（内置；`dshRtkVersion`） |
 | Node | `^22.19.0 || >=24` |
 
 **已验证宿主。** 每次发布前新增或刷新一行；证据来自该提交上的门禁与实机冒烟。
 
 | 宿主 | rtk | 验证日期 | 证据 | 说明 |
 |---|---|---|---|---|
+| `0.2.2-rc.5` | `1.3.0` | 2026-11-30 | 1.3.2 fat tarball：typecheck + 313 用例 + build + manifest/docs/preview + `verify-host`；headless 改写；命令级 `/rtk tools`（40 个工具、`patched: pwsh`）、`/rtk gain`、`/rtk doctor`（bundled rtk 1.3.0、pipeline ok、31 methods、round trip 189 B、recall reachable）；压缩 `git diff` 49,009 B → 7,448 B | 1.3.2（2026-11-30 发布） |
+| `0.2.3-alpha.3` | `1.3.0` | 2026-11-30 | 1.3.2 fat tarball：web/route `200/204/401`；agent 改写；`/rtk tools` 33 个工具（`getAll()`、`patched: pwsh`）、`/rtk gain`、`/rtk doctor`；压缩 49,009 B → 7,448 B | 1.3.2；L2 冒烟，非支持基线 |
 | `0.2.2-rc.5` | `1.2.1` | 2026-11-27 | typecheck + 293 用例 + build + manifest 46/docs 14/preview + `verify-host`；本地 tarball 冒烟：带 cookie `200` JSON、未认证 `401` JSON、`OPTIONS 204` | 1.3.1（2026-11-27 发布） |
-| `0.2.3-alpha.2` | `1.2.1` | 2026-11-27 | 上游源码核对（alpha.1 移除 `requestRejection`、handler 增加 Peer）；本机 L2 B 步：1.3.1 tarball 带 cookie `200` JSON、`OPTIONS 204`；未认证由宿主返回 `401 plain`；未做完整实机验收 | 1.3.1；alpha.3+ 未验证 |
+| `0.2.3-alpha.2` | `1.2.1` | 2026-11-27 | 上游源码核对（alpha.1 移除 `requestRejection`、handler 增加 Peer）；本机 L2 B 步：1.3.1 tarball 带 cookie `200` JSON、`OPTIONS 204`；未认证由宿主返回 `401 plain`；未做完整实机验收 | 1.3.1；alpha.3 后来在 1.3.2 完成 L2（仅冒烟） |
 | `0.2.2-rc.5` | `1.2.1` | 2026-11-24 | typecheck + 285 用例 + build + manifest/docs/preview + `verify-host`；`0.2.2-rc.5` / `0.2.2-rc.3` 双基线；Windows x64 测试包 smoke-pack + 用户实机验收 | 1.3.0（2026-11-24 发布） |
 | `0.2.2-rc.3` | `1.2.0` | 2026-11-15 | typecheck + 256 用例 + build + manifest/docs/preview + `verify-host`；`0.2.2-rc.3` / `0.2.1-rc.5` 双基线；npm 主包与 Windows fat tarball `smoke-pack` | 1.2.0（2026-11-15 发布） |
 | `0.2.2-rc.3` | `1.2.0` | 2026-11-14 | typecheck + 235 用例 + build + manifest/docs + `verify-host`；Windows x64 与 Linux arm64（dsh-go）实机验收 | 1.1.2 |
@@ -170,11 +172,11 @@ lifetime   : 2 831 compressions, ~1.2M tok saved since 2026-11-05
 | `dsh-token-saver`（在 `tools/post-execute` 裁剪） | 安全：它的裁剪标记会被识别，本层不再动那段文本 | 不会二次裁剪 |
 | `billion-context`（折叠旧对话、ACP 标记） | 安全：带 ACP 标记的内容直接跳过 | 无需处理 |
 
-**语义守卫。** 执行改写结果前，插件逐段确认它仍在执行原命令：普通前缀（`git status` → `rtk git status`）、`gradle` → `gradlew` 映射、`next build [args]` → `rtk next [args]` 映射（rtk 的 `next` 固定注入 `build` 子命令，所以没有丢参数）、路径与行数都保留的 `read` 映射，或透明包装内的 rtk 插入（`env`/`timeout`/`time`/`nohup`/`nice`/`uv run`/`nocorrect`/`noglob`；包装参数与内层命令逐词保留（空白按 shell 语义规范化），`command`/`builtin`/`exec` 永不接受）。复合命令按段组装：守卫拒绝的段保留原文，通过的段用 rtk 形态（`command grep … && git status` → `command grep … && rtk git status`）。任何丢了参数的提案——rtk 1.2.1 仍会把 `python -m pytest` 变成 `rtk pytest`——会被拒绝，原命令照跑，并在 `/rtk stats` 的 `guard` 计数里体现。`/rtk explain <命令>` 给出判定并说明是哪种映射证明的等价。被拒的改写仍会照常走 post-execute 压缩。
+**语义守卫。** 执行改写结果前，插件逐段确认它仍在执行原命令：普通前缀（`git status` → `rtk git status`）、`gradle` → `gradlew` 映射、`next build [args]` → `rtk next [args]` 映射（rtk 的 `next` 固定注入 `build` 子命令，所以没有丢参数）、路径与行数都保留的 `read` 映射，或透明包装内的 rtk 插入（`env`/`timeout`/`time`/`nohup`/`nice`/`uv run`/`nocorrect`/`noglob`；包装参数与内层命令逐词保留（空白按 shell 语义规范化），`command`/`builtin`/`exec` 永不接受）。复合命令按段组装：守卫拒绝的段保留原文，通过的段用 rtk 形态（`command grep … && git status` → `command grep … && rtk git status`）。任何丢了参数的提案——rtk 1.3.0 仍会把 `python -m pytest` 变成 `rtk pytest`——会被拒绝，原命令照跑，并在 `/rtk stats` 的 `guard` 计数里体现。`/rtk explain <命令>` 给出判定并说明是哪种映射证明的等价。被拒的改写仍会照常走 post-execute 压缩。
 
 **token 口径。** 节省量由压缩发生时的前后文本各自估算：ASCII 稠密字符按每字符 0.25 token，汉字与全角形式按每字符 0.6 token。绝不用字节差反推，因为中英混排没有统一的字节/token 比。所有界面——`/rtk stats`、`--json`、药丸、浮层、基准脚本与 README——读同一个函数；`tests/tokens.test.ts` 钉住公式，`tests/benchmark-tokens.test.ts` 保证基准脚本里的副本同步。它是估算，不是服务商计费口径。
 
-**版本策略。** 平台子包与主包同版本并记录内置 rtk 版本；DSH 升级后按新 tag 重跑兼容检查再发版。rtk 的参考源码用与内置二进制一致的发布 tag（`v1.2.1`），不用 `develop`。
+**版本策略。** 平台子包与主包同版本并记录内置 rtk 版本；DSH 升级后按新 tag 重跑兼容检查再发版。rtk 的参考源码用与内置二进制一致的发布 tag（`v1.3.0`），不用 `develop`。
 
 ## 7. 故障排查
 

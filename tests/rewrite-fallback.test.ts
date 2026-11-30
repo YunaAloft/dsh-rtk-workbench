@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { createRewriteLayer } from '../src/rewrite-layer'
 import type { RtkRun } from '../src/rtk/exec'
+import { looksLikeRtkFailure } from '../src/rtk/rewrite'
 
 type Definition = { name: string; execute: (...args: never[]) => unknown; [key: string]: unknown }
 
@@ -32,6 +33,26 @@ function rewriteRunner(target: string) {
 }
 
 const SPAWN_FAILURE = 'rtk: Failed to run ls: Failed to spawn process: 拒绝访问 (os error 5)'
+const SPAWN_FAILURE_130 = 'rtk: Failed to run git status: Failed to execute command: program not found'
+
+describe('rtk failure signature', () => {
+  const cases: ReadonlyArray<readonly [string, string, boolean]> = [
+    ['1.2.1 spawn message', SPAWN_FAILURE, true],
+    ['1.3.0 spawn message', SPAWN_FAILURE_130, true],
+    ['generic access denied', 'rtk: Failed to execute command: Access is denied (os error 5)', true],
+    ['git failure', 'fatal: not a git repository (or any of the parent directories): .git', false],
+    ['pytest failure', 'E   assert 2 == 3\n1 failed', false],
+    ['config warning', 'rtk: warning: could not read config.toml', false],
+    ['pipeline load failure', 'rtk: pipeline files failed to load, so task commands are unavailable', false],
+    ['path resolve fallback only', "rtk: Failed to resolve 'git' via PATH, falling back to direct exec", false],
+  ]
+
+  for (const [label, text, expected] of cases) {
+    it(`${expected ? 'matches' : 'ignores'} ${label}`, () => {
+      expect(looksLikeRtkFailure(text)).toBe(expected)
+    })
+  }
+})
 
 describe('rewrite fallback', () => {
   it('replays the original command when rtk itself failed, then suppresses that verb', async () => {
@@ -60,6 +81,29 @@ describe('rewrite fallback', () => {
     // The verb is suppressed now: no second rtk rewrite, straight to the original.
     await invoke(candidate, { command: 'ls -la' })
     expect(seen).toEqual(['rtk ls -la', 'ls -la', 'ls -la'])
+    layer.dispose()
+  })
+
+  it('replays the original command for the rtk 1.3.0 failure text', async () => {
+    const seen: string[] = []
+    const candidate = definition('bash', (args) => {
+      seen.push(args.command)
+      return args.command.startsWith('rtk ')
+        ? { stdout: '', stderr: SPAWN_FAILURE_130, exitCode: 1 }
+        : { stdout: 'real output', exitCode: 0 }
+    })
+    const layer = createRewriteLayer({
+      ctx: fakeCtx(candidate),
+      binary: 'rtk',
+      timeoutMs: 100,
+      env: {},
+      run: rewriteRunner('rtk git status'),
+    })
+    layer.ensurePatched('bash', undefined)
+    const result = await invoke(candidate, { command: 'git status' })
+    expect(seen).toEqual(['rtk git status', 'git status'])
+    expect(result).toMatchObject({ stdout: 'real output' })
+    expect(layer.fallbackCount()).toBe(1)
     layer.dispose()
   })
 

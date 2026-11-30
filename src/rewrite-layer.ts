@@ -173,13 +173,18 @@ export function createRewriteLayer(options: RewriteLayerOptions) {
    *
    * @param name - tool name at dispatch time.
    * @param scope - the calling agent, so per-agent restrictions resolve correctly.
+   * @param definitionOverride - the definition the host captured for this dispatch
+   *   (`ToolExecution.definition`, DSH `0.2.3-alpha.3`+), when available. Dispatch
+   *   runs exactly this object, so it is preferred over a name lookup.
    */
-  function ensurePatched(name: string, scope: unknown): void {
-    let definition: ToolDefinition | undefined
-    try {
-      definition = ctx.tools.get(name, scope as never)
-    } catch {
-      return
+  function ensurePatched(name: string, scope: unknown, definitionOverride?: ToolDefinition): void {
+    let definition: ToolDefinition | undefined = definitionOverride
+    if (definition === undefined) {
+      try {
+        definition = ctx.tools.get(name, scope as never)
+      } catch {
+        return
+      }
     }
     if (definition === undefined) return
 
@@ -284,11 +289,6 @@ export function createRewriteLayer(options: RewriteLayerOptions) {
 
     try {
       definition.execute = wrapped
-      if (ctx.tools.get(name, scope as never)?.execute !== wrapped) {
-        definition.execute = original
-        skipped.set(name, 'the registry does not dispatch the object we patched')
-        return
-      }
     } catch {
       try {
         definition.execute = original
@@ -297,6 +297,27 @@ export function createRewriteLayer(options: RewriteLayerOptions) {
       }
       skipped.set(name, 'patching threw')
       return
+    }
+
+    // A dispatch-supplied definition is the exact object the host will run
+    // (DSH 0.2.3-alpha.3+), so no name lookup is needed. On older hosts the
+    // registry lookup remains the proof that we patched what dispatch sees.
+    if (definitionOverride === undefined) {
+      try {
+        if (ctx.tools.get(name, scope as never)?.execute !== wrapped) {
+          definition.execute = original
+          skipped.set(name, 'the registry does not dispatch the object we patched')
+          return
+        }
+      } catch {
+        try {
+          definition.execute = original
+        } catch {
+          /* best effort */
+        }
+        skipped.set(name, 'patching threw')
+        return
+      }
     }
 
     patches.set(definition, { wrapped, original })

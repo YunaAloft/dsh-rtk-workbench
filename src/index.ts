@@ -1,5 +1,5 @@
 import type { Context } from '@deepseek-ai/cordis'
-import type { PostToolDecision, PreToolDecision, ToolExecution, ToolExecutionResult } from '@deepseek-ai/dsh-tools'
+import type { PostToolDecision, PreToolDecision, ToolDefinition, ToolExecution, ToolExecutionResult } from '@deepseek-ai/dsh-tools'
 import { AWARENESS_ORDER, AWARENESS_SECTION_NAME, awarenessText, type SystemPromptLike } from './awareness'
 import { COMMAND_HINT, createCommandHandler, type CommandsLike } from './commands'
 import { createCompressLayer } from './compress-layer'
@@ -410,7 +410,12 @@ export function apply(ctx: Context, rawConfig: ConfigShape): void {
       // can replace `execute` underneath us. A shell-like name that no config
       // list names is still worth patching when discovery is on.
       const candidate = decision.rewrite || (config.discoverShellTools && isShellLike(exec.name))
-      if (candidate && config.rewriteEnabled) rewrites.ensurePatched(exec.name, exec.agent)
+      if (candidate && config.rewriteEnabled) {
+        // DSH 0.2.3-alpha.3 captures the exact definition before this waterfall
+        // and dispatches exactly it; patch that object when present.
+        const dispatched = (exec as { definition?: ToolDefinition }).definition
+        rewrites.ensurePatched(exec.name, exec.agent, dispatched)
+      }
       if (capability.state === 'fail' && Date.now() - capability.probedAt > RECHECK_AFTER_MS) probeInBackground()
       if (config.denyEnabled) {
         const command = commandOf(exec.arguments)
