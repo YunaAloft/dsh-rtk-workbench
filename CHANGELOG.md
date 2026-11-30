@@ -2,6 +2,17 @@
 
 All notable changes to `dsh-rtk-workbench`. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Changed
+
+- Bundled rtk `1.2.1` → `1.3.0`: new infra filters (terraform, nix, ansible, opentofu), Windows signal-exit and ANSI fixes, pipe/tee recovery, and cargo/pnpm/make/git output fidelity. The `/rtk gain` caveat stays because #5111/#5125 are still open.
+
+### Fixed
+
+- `/rtk tools` reads the host's tool list through `getAll()` when the host provides it (DSH 0.2.3-alpha.3 and later), keeps the `schemas()` path for `0.2.2-rc.5`, and labels the configured fallback when neither API answers.
+- The rewrite layer patches the definition the host captured for the dispatch (`ToolExecution.definition`) when available, so rewriting no longer depends on the changed `get()` semantics of newer hosts; older hosts keep the previous lookup path.
+
 ## [1.3.1] — 2026-11-27
 
 ### Fixed

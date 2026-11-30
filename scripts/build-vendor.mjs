@@ -23,6 +23,20 @@ import { fileURLToPath } from 'node:url'
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const PLUGIN_MANIFEST = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8'))
+
+/**
+ * Remove a path, retrying transient Windows locks.
+ *
+ * npm pack and Defender can briefly hold a freshly written tree; a bare
+ * `rmSync` then fails with EPERM and strands the stage directory. The retries
+ * are harmless on POSIX and keep a release build from failing on a timing
+ * quirk.
+ */
+function remove(target, options = { recursive: true, force: true }) {
+  // Five seconds total: Defender can hold a freshly extracted ELF/PE binary
+  // long enough to outlast Node's default retry window.
+  rmSync(target, { ...options, maxRetries: 20, retryDelay: 250 })
+}
 const RTK_VERSION = PLUGIN_MANIFEST.dshRtkVersion ?? '1.1.0'
 // Platform packages carry the plugin version, matching esbuild/rollup/swc: one
 // version to reason about, and a packaging fix can always be republished.
@@ -125,7 +139,7 @@ function tarBinary() {
 
 /** Extract an archive (zip or tar.gz) into a directory. */
 function extract(archive, destination) {
-  rmSync(destination, { recursive: true, force: true })
+  remove(destination)
   mkdirSync(destination, { recursive: true })
   // Windows ships bsdtar, which reads zip; the Linux runners ship GNU tar,
   // which does not, so the Windows asset is unpacked with `unzip` there.
@@ -180,7 +194,7 @@ function findFile(dir, name) {
 function writeSubPackage(platform, binary) {
   const dir = join(PACKAGES, `rtk-${platform.id}`)
   const binDir = join(dir, 'bin')
-  rmSync(dir, { recursive: true, force: true })
+  remove(dir)
   mkdirSync(binDir, { recursive: true })
   const binPath = join(binDir, platform.bin)
   copyFileSync(binary, binPath)
@@ -219,7 +233,7 @@ function packDirectory(dir, outDir) {
   const from = join(dir, produced)
   const to = join(outDir, produced)
   copyFileSync(from, to)
-  rmSync(from, { force: true })
+  remove(from, { force: true })
   return to
 }
 
@@ -229,7 +243,7 @@ function packDirectory(dir, outDir) {
  */
 function packFatTarball(platform, vendorBinary) {
   const stage = join(DIST_GH, `stage-${platform.id}`)
-  rmSync(stage, { recursive: true, force: true })
+  remove(stage)
   mkdirSync(stage, { recursive: true })
   const manifest = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8'))
   // Everything the published package promises to carry, minus the platform
@@ -275,12 +289,12 @@ function packFatTarball(platform, vendorBinary) {
   manifest.files = [...new Set([...(manifest.files ?? []), 'vendor', 'licenses'])]
   writeFileSync(join(stage, 'package.json'), `${JSON.stringify(manifest, null, 2)}\n`)
   const packed = packDirectory(stage, DIST_GH)
-  rmSync(stage, { recursive: true, force: true })
+  remove(stage)
   // Version-free file name: `releases/latest/download/<asset>` only stays valid
   // across releases when the asset name does not carry the version. The version
   // lives inside the package.json shipped in the tarball.
   const tarball = join(DIST_GH, `dsh-rtk-workbench-${platform.id}.tgz`)
-  rmSync(tarball, { force: true })
+  remove(tarball, { force: true })
   renameSync(packed, tarball)
   return tarball
 }
@@ -291,8 +305,8 @@ mkdirSync(VENDOR, { recursive: true })
 // and invite publishing the wrong file. `--only` runs leave them alone, because
 // they are deliberately partial.
 if (only === undefined) {
-  rmSync(DIST_NPM, { recursive: true, force: true })
-  rmSync(DIST_GH, { recursive: true, force: true })
+  remove(DIST_NPM)
+  remove(DIST_GH)
 }
 mkdirSync(DIST_NPM, { recursive: true })
 mkdirSync(DIST_GH, { recursive: true })
@@ -317,7 +331,7 @@ for (const platform of targets) {
   const vendorBinary = join(vendorDir, platform.bin)
   copyFileSync(binary, vendorBinary)
   chmodSync(vendorBinary, 0o755)
-  rmSync(extractDir, { recursive: true, force: true })
+  remove(extractDir)
 
   const subPackage = writeSubPackage(platform, vendorBinary)
   const npmTarball = packDirectory(subPackage, DIST_NPM)

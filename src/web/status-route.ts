@@ -186,7 +186,7 @@ const MAX_DOCTOR_BODY = 4 * 1024
 /** A session id is a lookup key, never a path: bound it before trusting it. */
 const MAX_SESSION_KEY_LENGTH = 128
 
-/** One admission answer from the host's `client-connection` service (DSH ≥ 0.2.2-rc.2). */
+/** One admission answer from the host's `client-connection` service (DSH 0.2.2-rc.1 and later). */
 export interface ConnectionAdmission {
   /** Present when the request is admitted. */
   readonly peer?: unknown
@@ -196,7 +196,7 @@ export interface ConnectionAdmission {
 
 /** The slice of the host's `client-connection` service used for admission. */
 export interface ConnectionFence {
-  /** Pre-0.2.2-rc.2 fence (Host/Origin + signed cookie); removed upstream. */
+  /** Legacy fence (Host/Origin + signed cookie); present through 0.2.2-rc.5, removed in 0.2.3-alpha.1. */
   requestRejection?(request: IncomingMessage): number | undefined
   /** Current fence; it replaced `requestRejection`. */
   admit?(request: IncomingMessage): ConnectionAdmission | undefined
@@ -215,7 +215,7 @@ export interface ConnectionFence {
  * at request time also keeps the fence's `this` bound to the service; extracting
  * the method first makes it throw once the service does appear.
  *
- * On DSH ≥ 0.2.2-rc.2 `admit` reads `connection.authentication`, which Cordis
+ * On DSH 0.2.3-alpha.1 and later `admit` reads `connection.authentication`, which Cordis
  * refuses to resolve from a scope that did not inject it (“cannot get property
  * … without inject”). That throw used to escape the handler and become a
  * bodyless 400, so it is contained here: `onFenceError` reports it once and the

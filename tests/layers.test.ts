@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { createCompressLayer } from '../src/compress-layer'
 import type { Config } from '../src/config'
 import { createRewriteLayer } from '../src/rewrite-layer'
+import type { RtkRun } from '../src/rtk/exec'
 
 /** Minimal Config with the documented defaults. */
 function baseConfig(overrides: Partial<Config> = {}): Config {
@@ -89,6 +90,32 @@ describe('rewrite layer patching', () => {
     const layer = createRewriteLayer({ ctx, binary: 'rtk', timeoutMs: 100, env: {} })
     layer.ensurePatched('bash', undefined)
     expect([...layer.skippedList().keys()]).toContain('bash')
+    layer.dispose()
+  })
+
+  it('patches the dispatch-supplied definition when the registry lookup throws', async () => {
+    const seen: string[] = []
+    const definition = makeDefinition('bash', async (...args: never[]) => {
+      seen.push((args[0] as { command: string }).command)
+      return 'ok'
+    })
+    const ctx = {
+      tools: {
+        get: () => {
+          throw new Error('TOOL_COMPOSITION_ERROR')
+        },
+      },
+    } as never
+    const run = vi.fn(async (_binary: string, args: readonly string[]): Promise<RtkRun> => ({
+      code: args[0] === 'rewrite' ? 0 : 1,
+      stdout: 'rtk ls -la',
+      stderr: '',
+    }))
+    const layer = createRewriteLayer({ ctx, binary: 'rtk', timeoutMs: 100, env: {}, run })
+    layer.ensurePatched('bash', undefined, definition as never)
+    expect(layer.patchedList()).toContain('bash')
+    expect(await invoke(definition, { command: 'ls -la' })).toBe('ok')
+    expect(seen).toEqual(['rtk ls -la'])
     layer.dispose()
   })
 

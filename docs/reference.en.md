@@ -1,8 +1,8 @@
 # dsh-rtk-workbench reference
 
-> This document covers 1.3.1; the published version is whatever npm / the GitHub tag says.
+> This document covers 1.3.2; the published version is whatever npm / the GitHub tag says.
 
-Applies to DSH `0.2.2-rc.5` (`dshTarget`; the `0.2.x` line is compatible), rtk `1.2.1`, Node `^22.19.0 || >=24`. Restart `dsh web` after installing — a bundle change is not a page refresh.
+Applies to DSH `0.2.2-rc.5` (`dshTarget`; the `0.2.x` line is compatible), rtk `1.3.0`, Node `^22.19.0 || >=24`. Restart `dsh web` after installing — a bundle change is not a page refresh.
 
 ## 1. Install and verify
 
@@ -29,7 +29,7 @@ The `binary` line names the source: `bundled` (shipped with the package), `path`
 | `/rtk tools` | Tool resolution detail: `canonical`, `alias` (e.g. `ops_bash`), `explicit` |
 | `/rtk explain <cmd>` | Why a command would (not) be rewritten: the local pre-filter (dialect, exclude list, circuit breaker, `command`/`builtin`/`exec` skip) plus rtk's own `rtk hook check` decision |
 | `/rtk doctor` | Item-by-item self-check: binary, `pipeline show/validate/status`, `methods`, `trust`, a `hook claude` round trip, recall |
-| `/rtk gain` | Forwards to `rtk gain` — rtk-wide totals, not this session. The plugin appends a note about the known shadow/headline bias in rtk 1.2.1; remove it once #5111/#5125 ship |
+| `/rtk gain` | Forwards to `rtk gain` — rtk-wide totals, not this session. The plugin appends a note about the known shadow/headline bias in rtk 1.3.0; remove it once #5111/#5125 ship |
 | `/rtk recall <hash>` | Restores elided text in the host process; use it when the model shell is sandboxed away from rtk's store |
 | `/rtk on\|off <rewrite\|compress\|ui>` | Toggle; `rewrite`/`compress` apply to this session (`/rtk off compress` isolates a competing result transformer), while `ui` writes the profile config and **persists** across restarts until `/rtk on ui` |
 | `/rtk help [topic]` | Command list; `topic` is `pipeline`, `sandbox`, `recovery` or `config` |
@@ -114,15 +114,17 @@ Every key can be overridden from `cordis.patch.yml`; values are validated at loa
 | Component | Version |
 |---|---|
 | DeepSeek Harness | `0.2.2-rc.5` (`dshTarget`; the same release is used at runtime) |
-| rtk | `1.2.1` (bundled; `dshRtkVersion`) |
+| rtk | `1.3.0` (bundled; `dshRtkVersion`) |
 | Node | `^22.19.0 || >=24` |
 
 **Verified hosts.** One row is added or refreshed before every release; the evidence is that commit's gates plus a runtime smoke.
 
 | Host | rtk | Checked | Evidence | Notes |
 |---|---|---|---|---|
+| `0.2.2-rc.5` | `1.3.0` | 2026-11-30 | 1.3.2 fat tarball: typecheck + 313 tests + build + manifest/docs/preview + `verify-host`; headless rewrite; command-level `/rtk tools` (40 tools, `patched: pwsh`), `/rtk gain`, `/rtk doctor` (bundled rtk 1.3.0, pipeline ok, 31 methods, round trip 189 B, recall reachable); compression `git diff` 49,009 B → 7,448 B | 1.3.2 (released 2026-11-30) |
+| `0.2.3-alpha.3` | `1.3.0` | 2026-11-30 | 1.3.2 fat tarball: web/route `200/204/401`; agent rewrite; `/rtk tools` 33 tools via `getAll()` (`patched: pwsh`), `/rtk gain`, `/rtk doctor`; compression 49,009 B → 7,448 B | 1.3.2; L2 smoke only, not a support baseline |
 | `0.2.2-rc.5` | `1.2.1` | 2026-11-27 | typecheck + 293 tests + build + manifest 46/docs 14/preview + `verify-host`; local tarball smoke: authenticated `200` JSON, unauthenticated `401` JSON, `OPTIONS 204` | 1.3.1 (released 2026-11-27) |
-| `0.2.3-alpha.2` | `1.2.1` | 2026-11-27 | upstream source check (alpha.1 removed `requestRejection`, handler gained the Peer argument); local L2 B-step: 1.3.1 tarball answered `200` JSON with a cookie and `204` for `OPTIONS`; an unauthenticated call is a host `401 plain`; not a full machine acceptance | 1.3.1; alpha.3+ unverified |
+| `0.2.3-alpha.2` | `1.2.1` | 2026-11-27 | upstream source check (alpha.1 removed `requestRejection`, handler gained the Peer argument); local L2 B-step: 1.3.1 tarball answered `200` JSON with a cookie and `204` for `OPTIONS`; an unauthenticated call is a host `401 plain`; not a full machine acceptance | 1.3.1; alpha.3 later completed L2 in 1.3.2 (smoke only) |
 | `0.2.2-rc.5` | `1.2.1` | 2026-11-24 | typecheck + 285 tests + build + manifest/docs/preview + `verify-host`; `0.2.2-rc.5` / `0.2.2-rc.3` dual baseline; Windows x64 test tarball smoke-pack + user acceptance | 1.3.0 (released 2026-11-24) |
 | `0.2.2-rc.3` | `1.2.0` | 2026-11-15 | typecheck + 256 tests + build + manifest/docs/preview + `verify-host`; `0.2.2-rc.3` / `0.2.1-rc.5` dual baseline; npm main and Windows fat tarball `smoke-pack` | 1.2.0 (released 2026-11-15) |
 | `0.2.2-rc.3` | `1.2.0` | 2026-11-14 | typecheck + 235 tests + build + manifest/docs + `verify-host`; Windows x64 and Linux arm64 (dsh-go) acceptance | 1.1.2 |
@@ -174,11 +176,11 @@ an unparseable body is counted under `errors`, not as a compression or a skip.
 | `dsh-token-saver` (trims in `tools/post-execute`) | Safe: its trimming markers are recognised and this layer leaves the text alone | No double trimming |
 | `billion-context` (folds old dialogue, ACP markers) | Safe: ACP-marked content is skipped | None |
 
-**Semantic guard.** Before executing a proposal, the plugin checks that every rewritten segment still carries the original command: a plain prefix (`git status` → `rtk git status`), a `gradle` → `gradlew` mapping, a `next build [args]` → `rtk next [args]` mapping (rtk's `next` always injects the `build` subcommand, so no argument is lost), a `read` mapping whose path and line window survive, or an rtk insertion inside a transparent wrapper (`env`/`timeout`/`time`/`nohup`/`nice`/`uv run`/`nocorrect`/`noglob`; wrapper parameters and the inner command must survive token for token (whitespace is normalized), and `command`/`builtin`/`exec` are never accepted). Compound commands are assembled per segment: a rejected segment stays verbatim, an accepted one uses the rtk form (`command grep … && git status` → `command grep … && rtk git status`). A proposal that dropped a token — rtk 1.2.1 still turns `python -m pytest` into `rtk pytest` — is refused, the original command runs, and the call is counted under `guard` in `/rtk stats`. `/rtk explain <command>` shows the verdict and names the mapping that proved equivalence. Rejected rewrites still get post-execute compression on their output.
+**Semantic guard.** Before executing a proposal, the plugin checks that every rewritten segment still carries the original command: a plain prefix (`git status` → `rtk git status`), a `gradle` → `gradlew` mapping, a `next build [args]` → `rtk next [args]` mapping (rtk's `next` always injects the `build` subcommand, so no argument is lost), a `read` mapping whose path and line window survive, or an rtk insertion inside a transparent wrapper (`env`/`timeout`/`time`/`nohup`/`nice`/`uv run`/`nocorrect`/`noglob`; wrapper parameters and the inner command must survive token for token (whitespace is normalized), and `command`/`builtin`/`exec` are never accepted). Compound commands are assembled per segment: a rejected segment stays verbatim, an accepted one uses the rtk form (`command grep … && git status` → `command grep … && rtk git status`). A proposal that dropped a token — rtk 1.3.0 still turns `python -m pytest` into `rtk pytest` — is refused, the original command runs, and the call is counted under `guard` in `/rtk stats`. `/rtk explain <command>` shows the verdict and names the mapping that proved equivalence. Rejected rewrites still get post-execute compression on their output.
 
 **Token figures.** Savings are estimated from both texts at compression time: ASCII-dense characters price at 0.25 tokens each, CJK characters and full-width forms at 0.6. The byte delta is never used as a proxy, because mixed Chinese and English output has no single bytes-per-token ratio. Every surface — `/rtk stats`, `--json`, the pill, the overlay, the benchmark script and the README — reads the same function; `tests/tokens.test.ts` pins it and `tests/benchmark-tokens.test.ts` keeps the benchmark script's copy in sync. It is an estimate, not provider billing.
 
-**Version policy.** Platform subpackages share the main package's version and record the bundled rtk version; a DSH upgrade re-runs the compatibility check against the new tag before release. The reference rtk source is the release tag matching the bundled binary (`v1.2.1`), never `develop`.
+**Version policy.** Platform subpackages share the main package's version and record the bundled rtk version; a DSH upgrade re-runs the compatibility check against the new tag before release. The reference rtk source is the release tag matching the bundled binary (`v1.3.0`), never `develop`.
 
 ## 7. Troubleshooting
 
