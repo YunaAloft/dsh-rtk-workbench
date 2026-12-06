@@ -39,6 +39,15 @@ describe('semantic guard: structure', () => {
     })
   })
 
+  it('rejects rtk moved in front of a variable assignment (#5420)', () => {
+    expect(
+      verifyRewrite(
+        'P=/a/xcodebuild-hosted; df -h /',
+        'rtk P=/a/xcodebuild-hosted; rtk df -h /',
+      ),
+    ).toEqual({ ok: false, reason: 'env-mismatch' })
+  })
+
   it('keeps a gradle-to-gradlew mapping only when the arguments survive', () => {
     expect(verifyRewrite('gradle build --info', 'rtk gradlew build --info').ok).toBe(true)
     expect(verifyRewrite('gradle build --info', 'rtk gradlew build').ok).toBe(false)
@@ -120,6 +129,19 @@ describe('decideRewrite with the semantic guard', () => {
     expect(decideRewrite('env FOO=1 git status', { code: 3, stdout: 'env FOO=2 rtk git status\n' })).toEqual({
       kind: 'none',
       reason: 'guard',
+    })
+  })
+
+  it('keeps a leading assignment verbatim instead of adopting rtk NAME= (#5420)', () => {
+    expect(
+      decideRewrite('P=/a/xcodebuild-hosted; rm -rf "$P"/*', {
+        code: 3,
+        stdout: 'rtk P=/a/xcodebuild-hosted; rtk rm -rf "$P"/*\n',
+      }),
+    ).toEqual({
+      kind: 'rewrite',
+      command: 'P=/a/xcodebuild-hosted ; rtk rm -rf "$P"/*',
+      partial: true,
     })
   })
 
