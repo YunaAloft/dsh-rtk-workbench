@@ -1,5 +1,5 @@
 {
-  "note": "Real `rtk rewrite` output captured on Windows with rtk 1.1.0 (2026-11-03), re-verified against rtk 1.2.0 source (2026-11-12) and rtk 1.3.0 (2026-11-30). Each case is [command, rtk proposal, expected verdict]. Prefix rewrites, known mappings and untouched segments must be accepted; any proposal that drops a token or changes an environment assignment must be rejected.",
+  "note": "Real `rtk rewrite` output captured on Windows with rtk 1.1.0 (2026-11-03), re-verified against rtk 1.2.0 source (2026-11-12) and rtk 1.3.0 (2026-11-30). Each case is [command, rtk proposal, expected verdict]. Prefix rewrites, known mappings and untouched segments must be accepted, except a patch producer (git diff/show/log -p) whose stdout a pipe consumes: rtk replaces the patch with a summary, so that segment is rejected as pipe-consumer. Any proposal that drops a token or changes an environment assignment must be rejected.",
   "cases": [
     ["git status", "rtk git status", "accept"],
     ["git log --oneline -5", "rtk git log --oneline -5", "accept"],
@@ -24,6 +24,8 @@
     ["cargo clippy", "rtk cargo clippy", "accept"],
     ["dotnet build", "rtk dotnet build", "accept"],
     ["git status | head -5", "rtk git status | head -5", "accept"],
+    ["git diff | head -4", "rtk git diff | head -4", "reject"],
+    ["git show HEAD | head -5", "rtk git show HEAD | head -5", "reject"],
     ["FOO=1 git status", "FOO=1 rtk git status", "accept"],
     ["git status && git log -1", "rtk git status && rtk git log -1", "accept"],
     ["gradle build", "rtk gradlew build", "accept"],

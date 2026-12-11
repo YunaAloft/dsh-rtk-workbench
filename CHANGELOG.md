@@ -2,6 +2,12 @@
 
 All notable changes to `dsh-rtk-workbench`. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+
+- The rewrite layer no longer rewrites a patch producer whose stdout feeds the next pipeline stage: `git diff`, `git show` and `git log -p` piped into `head`/`grep`/a script keep the patch the consumer expects instead of rtk's summary table (rtk #4364). Non-patch producers (`git status | head`, `cargo test | tail`) and bare `git diff` still rewrite.
+
 ## [1.3.2] — 2026-11-30
 
 ### Changed
