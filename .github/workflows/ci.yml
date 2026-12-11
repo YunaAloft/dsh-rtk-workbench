@@ -122,11 +122,16 @@ jobs:
             cp asset "rtk-asset/${{ matrix.asset }}"
           fi
           mkdir -p extracted
-          # The Windows runner's `tar` is GNU tar, which cannot read zip, so the
-          # zip asset is unpacked with `unzip` (bundled with Git for Windows).
+          # The Windows runner's `tar` is GNU tar, which cannot read zip, and
+          # current windows-latest images no longer ship `unzip` on PATH, so the
+          # zip asset is unpacked with PowerShell. Expand-Archive insists on a
+          # .zip extension, hence the copy.
           case "${{ matrix.asset }}" in
-            *.zip) unzip -q -o asset -d extracted ;;
-            *)     tar -xf asset -C extracted ;;
+            *.zip)
+              cp asset asset.zip
+              powershell -NoProfile -Command "Expand-Archive -LiteralPath 'asset.zip' -DestinationPath 'extracted' -Force"
+              ;;
+            *) tar -xf asset -C extracted ;;
           esac
           BIN=$(find extracted -name "${{ matrix.bin }}" -type f | head -1)
           test -n "$BIN"
