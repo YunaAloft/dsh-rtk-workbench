@@ -73,6 +73,29 @@ describe('semantic guard: structure', () => {
     expect(verifyRewrite('command grep -rn X a', 'command rtk grep -rn X a').ok).toBe(false)
     expect(verifyRewrite('builtin git status', 'builtin rtk git status').ok).toBe(false)
   })
+
+  it('rejects a patch producer whose stdout a pipe consumes', () => {
+    expect(verifyRewrite('git diff | head -4', 'rtk git diff | head -4')).toEqual({
+      ok: false,
+      reason: 'pipe-consumer',
+    })
+    expect(verifyRewrite('git show HEAD | head -5', 'rtk git show HEAD | head -5').ok).toBe(false)
+    expect(verifyRewrite('git log -p -1 | head -40', 'rtk git log -p -1 | head -40').ok).toBe(false)
+  })
+
+  it('takes the pipe context from the caller for a single segment', () => {
+    expect(verifyRewrite('git diff', 'rtk git diff', { piped: true })).toEqual({
+      ok: false,
+      reason: 'pipe-consumer',
+    })
+    expect(verifyRewrite('git diff', 'rtk git diff', { piped: false }).ok).toBe(true)
+  })
+
+  it('still accepts pipes whose producer is not a patch', () => {
+    expect(verifyRewrite('git status | head -5', 'rtk git status | head -5').ok).toBe(true)
+    expect(verifyRewrite('git log --oneline | head -3', 'rtk git log --oneline | head -3').ok).toBe(true)
+    expect(verifyRewrite('cargo test | tail -20', 'rtk cargo test | tail -20').ok).toBe(true)
+  })
 })
 
 describe('decideRewrite with the semantic guard', () => {
@@ -93,6 +116,13 @@ describe('decideRewrite with the semantic guard', () => {
       reason: 'guard',
     })
     expect(decideRewrite('python -m pytest', { code: 3, stdout: 'rtk pytest\n' })).toEqual({
+      kind: 'none',
+      reason: 'guard',
+    })
+  })
+
+  it('leaves a piped patch producer unrewritten', () => {
+    expect(decideRewrite('git diff | head -4', { code: 3, stdout: 'rtk git diff | head -4\n' })).toEqual({
       kind: 'none',
       reason: 'guard',
     })

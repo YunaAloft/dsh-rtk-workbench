@@ -186,7 +186,7 @@ function assemblePartialRewrite(
       chosen.push(before)
       continue
     }
-    if (verifyRewrite(before, after).ok) {
+    if (verifyRewrite(before, after, { piped: from[index + 1]?.opBefore === '|' }).ok) {
       chosen.push(after)
       accepted += 1
     } else {
