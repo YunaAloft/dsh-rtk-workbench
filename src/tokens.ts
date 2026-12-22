@@ -36,6 +36,15 @@ export const WIDE_TOKENS_PER_CHAR = 0.6
 export const NARROW_TOKENS_PER_CHAR = 0.25
 
 /**
+ * Accounting version for persisted savings.
+ *
+ * `1` (implicit in old ledgers) counted only the compressed body as
+ * `savedTokens`; `2` adds `netSavedTokens` priced from the raw output R to the
+ * final model-visible text B (notes included, negative allowed).
+ */
+export const MEASURE_VERSION = 2
+
+/**
  * Estimate the tokens one piece of text occupies in a request.
  *
  * Counts UTF-16 code units: surrogate pairs (emoji) count twice as narrow

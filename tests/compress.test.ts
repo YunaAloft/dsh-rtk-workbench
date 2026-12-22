@@ -75,7 +75,7 @@ async function runOnce(
   layer: ReturnType<typeof createCompressLayer>,
   exec: unknown,
   text: string,
-  rewrite?: { from: string; to: string; fallback?: boolean },
+  rewrite?: { from: string; to: string; proposal?: string; fallback?: boolean },
 ) {
   const result = { isError: false, content: [{ type: 'text', text }] } as never
   const next = async (): Promise<never> => ({ kind: 'accept' }) as never
@@ -174,6 +174,79 @@ describe('compression notes and spill', () => {
     const layer = makeLayer(baseConfig({ spillOriginal: 'off' }), { compress: fakeRoundTrip('short'), spillOf })
     await runOnce(layer, { name: 'bash', arguments: { command: 'cargo test' } }, 'line\n'.repeat(2000))
     expect(spillOf).not.toHaveBeenCalled()
+  })
+
+  it('rejects a compressed body when notes erase the decision gain, and returns the uncompressed rewrite world', async () => {
+    const compressed = vi.fn()
+    const skipped = vi.fn()
+    const spillOf = vi.fn(async () => `[rtk] original saved: ${'p'.repeat(100)}`)
+    const original = 'x'.repeat(4096)
+    const layer = makeLayer(baseConfig({ compressThresholdBytes: 512, annotateMinBytes: 500 }), {
+      compress: fakeRoundTrip('x'.repeat(4088)),
+      spillOf,
+      onCompressed: compressed,
+      onSkipped: skipped,
+    })
+    const text = await runOnce(
+      layer,
+      { name: 'bash', arguments: { command: 'git status' } },
+      original,
+      { from: 'git status', to: 'rtk git status', proposal: 'rtk git status' },
+    )
+    expect(compressed).not.toHaveBeenCalled()
+    expect(skipped).toHaveBeenCalledWith(expect.anything(), 'noop')
+    expect(text).toBe(`[rtk] ran: rtk git status\n${original}`)
+  })
+
+  it('records negative net tokens when annotation overhead exceeds body savings, while the A-to-B decision still wins', async () => {
+    const compressed = vi.fn()
+    const original = 'x'.repeat(4096)
+    const body = 'x'.repeat(4092)
+    const layer = makeLayer(baseConfig({ compressThresholdBytes: 512, annotateMinBytes: 500 }), {
+      compress: fakeRoundTrip(body),
+      onCompressed: compressed,
+    })
+    const exec = { name: 'bash', arguments: { command: 'git status' } }
+    const text = await runOnce(layer, exec, original, {
+      from: 'git status',
+      to: 'rtk git status',
+      proposal: 'rtk git status',
+    })
+    expect(text).toBe(`[rtk] ran: rtk git status\n${body}`)
+    const call = compressed.mock.calls[0] as unknown[]
+    expect(call[1]).toBe(4096)
+    expect(call[2]).toBe(Buffer.byteLength(`[rtk] ran: rtk git status\n${body}`, 'utf8'))
+    expect(call[3]).toBe(1)
+    expect(call[5]).toBeLessThan(0)
+  })
+
+  it('counts UTF-8 bytes rather than characters for the size statistics', async () => {
+    const compressed = vi.fn()
+    const layer = makeLayer(baseConfig({ compressThresholdBytes: 10, annotateRewrites: false }), {
+      compress: fakeRoundTrip('短'),
+      onCompressed: compressed,
+    })
+    const text = await runOnce(layer, { name: 'bash', arguments: { command: 'echo 汉' } }, '汉'.repeat(300))
+    expect(text).toBe('短')
+    const call = compressed.mock.calls[0] as unknown[]
+    expect(call[1]).toBe(900)
+    expect(call[2]).toBe(3)
+    expect(call[5]).toBeGreaterThan(100)
+  })
+
+  it('reports recovery pointers from the accepted output', async () => {
+    const onRecall = vi.fn()
+    const spillOf = vi.fn(async () => '[rtk] original saved: /tmp/original.txt — use read')
+    const layer = makeLayer(baseConfig(), {
+      compress: fakeRoundTrip('short\n[full output: rtk recall abcdef123456]'),
+      spillOf,
+      onRecall,
+    })
+    await runOnce(layer, { name: 'bash', arguments: { command: 'cargo test' } }, 'line\n'.repeat(2000))
+    expect(onRecall).toHaveBeenCalledWith(expect.anything(), {
+      hash: 'abcdef123456',
+      spill: '/tmp/original.txt',
+    })
   })
 
   it('annotates a fallback as fell back, never as ran', async () => {

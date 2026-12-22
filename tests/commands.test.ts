@@ -246,6 +246,49 @@ describe('/rtk command handler', () => {
     expect(rejectedText).toContain('guard: reject — tokens-dropped')
   })
 
+  it('explains why Windows grep with backslash escapes is deferred locally', async () => {
+    const outcome = await makeHandler(baseConfig(), { platform: 'win32' }).handle({
+      rawInput: "explain grep -n 'a\\*b' t.txt",
+      agent: {},
+    })
+    const text = outcome.kind === 'success' ? (outcome.text ?? '') : ''
+    expect(text).toContain('pre-filter : deferred locally (Windows grep backslash escape risk)')
+    const linux = await makeHandler(baseConfig(), { platform: 'linux' }).handle({
+      rawInput: "explain grep -n 'a\\*b' t.txt",
+      agent: {},
+    })
+    const linuxText = linux.kind === 'success' ? (linux.text ?? '') : ''
+    expect(linuxText).toContain('pre-filter : eligible')
+  })
+
+  it('recalls this session\'s latest hash, reports a spill path, and explains when nothing is recoverable', async () => {
+    const run = vi.fn(async (_binary: string, args: readonly string[]) => {
+      if (args[0] === 'recall' && args[1] === 'abc123') return { code: 0, stdout: 'the restored original\n', stderr: '' }
+      return fakeRun(_binary, args)
+    })
+    const byHash = await makeHandler(baseConfig(), {
+      run,
+      lastRecall: () => ({ hash: 'abc123', spill: '/tmp/original.txt' }),
+    }).handle({ rawInput: 'recall last', agent: { id: 's1' } })
+    expect(byHash.kind === 'success' ? byHash.text : '').toContain('the restored original')
+    expect(run.mock.calls.some(([, args]) => args[0] === 'recall' && args[1] === 'abc123')).toBe(true)
+
+    const spill = await makeHandler(baseConfig(), {
+      lastRecall: () => ({ spill: '/tmp/original.txt' }),
+    }).handle({ rawInput: 'recall last', agent: { id: 's1' } })
+    expect(spill.kind).toBe('success')
+    expect(spill.kind === 'success' ? spill.text : '').toContain('/tmp/original.txt')
+    expect(spill.kind === 'success' ? spill.text : '').toContain('read tool')
+
+    const none = await makeHandler(baseConfig(), { lastRecall: () => undefined }).handle({
+      rawInput: 'recall last',
+      agent: { id: 's2' },
+    })
+    expect(none.kind).toBe('error')
+    expect(none.kind === 'error' ? none.text : '').toContain('本会话没有可恢复记录')
+    expect(HELP).toContain('recall <hash|last>')
+  })
+
   it('keeps the ghost hint to subcommands the help text documents', () => {
     expect(COMMAND_HINT).toBe('help · status · on/off <switch>')
     for (const subcommand of ['help', 'status', 'on|off']) expect(HELP).toContain(subcommand)
@@ -286,7 +329,7 @@ describe('/rtk command handler', () => {
     const outcome = await makeHandler(baseConfig()).handle({ rawInput: 'gain', agent: {} })
     const text = outcome.kind === 'success' ? (outcome.text ?? '') : ''
     expect(text).toContain('ok')
-    expect(text).toContain('rtk 1.3.0 的 rtk-wide 统计有两个已知偏差')
+    expect(text).toContain('当前内置 rtk 的 rtk-wide 统计有两个已知偏差')
     expect(text).toContain('以 /rtk status 为准')
   })
 })

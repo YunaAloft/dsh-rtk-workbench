@@ -267,6 +267,8 @@ describe('session query', () => {
       inBytes: 100,
       outBytes: 20,
       savedTokens: 30,
+      netSavedTokens: 30,
+      measureVersion: 2,
       ms: 5,
       ratio: 0.8,
       rewrites: 2,

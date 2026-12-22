@@ -27,6 +27,7 @@ const zh = {
   'pill.rewritesOnly': '已改写 {rewrites} 次',
   'pill.noCompressible': '本会话没有可压缩的输出',
   'pill.saved': '省 {tokens} tok',
+  'pill.extra': '多花 {tokens} tok',
   'pill.detail': '{calls} 次压缩 · {rewrites} 次改写',
   'panel.health': '健康',
   'panel.title': 'RTK 工作台',
@@ -52,6 +53,7 @@ const zh = {
   'panel.noCompressionRecord': '本会话还没有压缩记录',
   'panel.lifetimeCoversAll': '但累计统计的是所有会话，所以仍可能增长',
   'panel.savedTokens': '省下',
+  'panel.extraTokens': '多花',
   'panel.savedBytes': '体积',
   'panel.reduction': '降幅',
   'panel.calls': '次数',
@@ -93,7 +95,7 @@ const zh = {
   'panel.helpJson': '状态 JSON 是面板数据的原始快照，包含插件、宿主、开关、会话计数和最近事件；不含命令原文或工具输出。',
   'panel.helpZeroTitle': '为什么显示 0 / 很少',
   'panel.helpZero':
-    '插件有两条省钱路径，只有一条进「省量」统计：\n  · 改写：支持的命令（git status、ls、grep 等）换成 rtk 形态，\n    输出本身就是紧凑的——省在这里，但不计入 token。\n  · 压缩：对已经产生的大块输出再压一次——省量只统计这一半。\n  所以：\n  · 读源码、跑短命令时，改写一直在干活，压缩没有余地，\n    显示 0 是正常的；\n  · 小于阈值的结果不尝试压缩（默认 2 KB，可在配置里调整）；\n  · rtk 判断压了不会更短就原样返回，不会把内容改坏。\n  什么时候会有数字：大日志、测试输出、ls / git status 这类\n  长清单，以及未经改写的长命令输出。\n  一句话：0 = 这次没有可压的空间，不等于插件没工作。',
+    '插件有两条省钱路径，只有压缩进入「净节省」统计：\n  · 改写：支持的命令（git status、ls、grep 等）换成 rtk 形态，\n    输出本身就是紧凑的——省在这里，但不计入 token。\n  · 压缩：对已经产生的大块输出再压一次——净节省按原始输出到最终文本估算，提示也计入，结果可以为负。\n  所以：\n  · 读源码、跑短命令时，改写一直在干活，压缩没有余地，\n    显示 0 是正常的；\n  · 小于阈值的结果不尝试压缩（默认 2 KB，可在配置里调整）；\n  · 加提示后净收益不为正就不替换，避免越压越费。\n  什么时候会有数字：大日志、测试输出、ls / git status 这类\n  长清单，以及未经改写的长命令输出。\n  一句话：0 = 这次没有可压的空间，不等于插件没工作。',
   'panel.helpFailuresTitle': '常见失败与下一步',
   'panel.helpFailures': 'RTK 不可用：检查安装或路径；状态接口不可达：刷新页面或查看宿主日志；pipeline 异常：运行 /rtk doctor；复制失败：检查浏览器剪贴板权限。',
   'panel.helpClosing': '反馈时请附上插件版本、宿主版本和自检文本。',
@@ -113,8 +115,9 @@ const zh = {
   'panel.noteRewritten': '输出已由改写换成紧凑形态，压缩没有可再压的空间。',
   'panel.noteTooSmall': '结果太小，未触发压缩（阈值默认 2 KB，可在配置里调整）。',
   'panel.noteNothing': '还没有可压缩的输出。',
-  'panel.noteScope': '省量只统计压缩这一半；改写省下的 token 不计入这里。',
-  'panel.footnote': 'tok 为估算（ASCII ÷4，汉字 ×0.6）；百分比按字节计算',
+  'panel.legacyMeasure': '旧口径记录，仅表示压缩正文省下的估算；未回算为净节省。',
+  'panel.noteScope': '省量按原始输出到最终文本的净估算，包含改写/恢复提示；改写本身的压缩收益不计入。',
+  'panel.footnote': 'tok 为估算（ASCII ÷4，汉字 ×0.6）；百分比按 UTF-8 字节计算，净节省可为负',
 }
 
 const en: Record<keyof typeof zh, string> = {
@@ -133,6 +136,7 @@ const en: Record<keyof typeof zh, string> = {
   'pill.rewritesOnly': '{rewrites} rewrites applied',
   'pill.noCompressible': 'no compressible output this session',
   'pill.saved': 'saved {tokens} tok',
+  'pill.extra': 'cost {tokens} extra tok',
   'pill.detail': '{calls} compressions · {rewrites} rewrites',
   'panel.health': 'health',
   'panel.title': 'RTK Workbench',
@@ -158,6 +162,7 @@ const en: Record<keyof typeof zh, string> = {
   'panel.noCompressionRecord': 'no compression recorded for this session yet',
   'panel.lifetimeCoversAll': 'The lifetime total, however, covers all sessions, so it can still grow',
   'panel.savedTokens': 'saved',
+  'panel.extraTokens': 'extra',
   'panel.savedBytes': 'volume',
   'panel.reduction': 'reduction',
   'panel.calls': 'calls',
@@ -199,7 +204,7 @@ const en: Record<keyof typeof zh, string> = {
   'panel.helpJson': 'The status JSON is a raw snapshot of the panel data: plugin, host, switches, session counters and recent events. It contains no command text or tool output.',
   'panel.helpZeroTitle': 'Why it shows 0 / very little',
   'panel.helpZero':
-    'The plugin has two ways to save, but only one is counted here:\n  · Rewrite: supported commands (git status, ls, grep, …) become rtk calls,\n    and the output is compact already — that is where the saving happens,\n    but it is not counted in tokens.\n  · Compression: large output that already exists is compressed again —\n    only this half is counted.\n  So:\n  · while reading source or running short commands, rewrite is working and\n    compression has nothing to do; 0 is normal;\n  · results below the threshold are not compressed (default 2 KB,\n    configurable);\n  · when rtk judges that compressing would not be shorter, it returns the\n    output unchanged and never corrupts it.\n  When numbers appear: big logs, test output, long listings such as ls /\n  git status, and long command output that was not rewritten.\n  One line: 0 means there was nothing to compress this time,\n  not that the plugin is idle.',
+    'The plugin has two ways to save, but only compression enters the net-savings count:\n  · Rewrite: supported commands (git status, ls, grep, …) become rtk calls,\n    and the output is compact already — that is where the saving happens,\n    but it is not counted in tokens.\n  · Compression: large output that already exists is compressed again —\n    net savings compare the original output with the final model-visible text;\n    notes count too, so the net can be negative.\n  So:\n  · while reading source or running short commands, rewrite is working and\n    compression has nothing to do; 0 is normal;\n  · results below the threshold are not compressed (default 2 KB,\n    configurable);\n  · when notes would erase the gain, the compressed body is not substituted.\n  When numbers appear: big logs, test output, long listings such as ls /\n  git status, and long command output that was not rewritten.\n  One line: 0 means there was nothing to compress this time,\n  not that the plugin is idle.',
   'panel.helpFailuresTitle': 'Common failures and next steps',
   'panel.helpFailures': 'RTK unusable: check the install or path; status route unreachable: refresh or read host logs; pipeline problem: run /rtk doctor; copy failed: check the browser clipboard permission.',
   'panel.helpClosing': 'When reporting a problem, include the plugin version, host version and the self-check text.',
@@ -219,8 +224,9 @@ const en: Record<keyof typeof zh, string> = {
   'panel.noteRewritten': 'Rewrites already turned the output into a compact form, so there was nothing left to compress.',
   'panel.noteTooSmall': 'The result was too small to trigger compression (default threshold 2 KB; configurable).',
   'panel.noteNothing': 'Nothing compressible yet.',
-  'panel.noteScope': 'Savings count only the compression half; tokens saved by rewrites are not counted here.',
-  'panel.footnote': 'tok values are estimated (ASCII / 4, CJK x 0.6); percentages use bytes',
+  'panel.legacyMeasure': 'Recorded under the old measure (compression body only); not recalculated as net savings.',
+  'panel.noteScope': 'Savings are net estimates from the original output to the final text, notes included; rewrite compaction itself is not counted.',
+  'panel.footnote': 'tok values are estimated (ASCII / 4, CJK x 0.6); percentages use UTF-8 bytes; net savings may be negative',
 }
 
 /** Dictionaries handed to `ctx.locale.register`. */

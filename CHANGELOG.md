@@ -4,9 +4,24 @@ All notable changes to `dsh-rtk-workbench`. The format follows [Keep a Changelog
 
 ## [Unreleased]
 
+### Added
+
+- `/rtk recall last` reuses the latest recovery pointer for the current session (in memory only). It forwards the last `rtk recall <hash>` or reports the latest spilled original path and how to read it; no new route or raw output is stored.
+- `/rtk stats`, `--json`, the pill and overlay report signed net savings (`netSavedTokens`, measured from the raw output to the final model-visible text including notes) and `measureVersion`. Negative net savings are shown as extra tokens instead of hidden; old ledgers are read without recalculation and marked as the legacy compression-only measure.
+
 ### Fixed
 
 - The rewrite layer no longer rewrites a patch producer whose stdout feeds the next pipeline stage: `git diff`, `git show` and `git log -p` piped into `head`/`grep`/a script keep the patch the consumer expects instead of rtk's summary table (rtk #4364). Non-patch producers (`git status | head`, `cargo test | tail`) and bare `git diff` still rewrite.
+- Compression now leaves content alone when a downstream listener actually replaced it (an equal rebuilt array is not a foreign change). A qualifying rewrite still prepends its own `[rtk] ran:` block, while downstream blocks and `additionalContexts` stay intact.
+- The compression layer prices annotations and spill hints into the final net-gain gate. When the compressed body plus notes would not beat the uncompressed rewrite world, the original body is kept and the call is recorded as a no-op; a compressed result is never substituted just because its bare body was shorter.
+- Stats persistence now flushes dirty totals on a timer, keeps failed writes dirty for a later retry, and waits for the in-flight write during dispose so counts survive idle periods and shutdown.
+- Windows `grep` commands containing backslash escapes are deferred by the local pre-filter until rtk ships the MSYS argument-quoting fix (#5580); `/rtk explain` names the reason. Other platforms, plain grep and `rg` are unaffected.
+
+### Changed
+
+- Compatibility ranges now cover DSH `0.2.x` and `0.3.x` (including `0.3.0-rc.4`), explicitly excluding 0.4 prereleases: `engines.dsh` and the `@deepseek-ai/dsh-tools` peer use `>=0.2.0-0 <0.3.0-0 || >=0.3.0-0 <0.4.0-0`. The dev baseline moves to `@deepseek-ai/dsh-tools` 0.3.0-rc.4 / Cordis 4.2.1; `verify-host --self-test` covers the new boundaries.
+- Bundled rtk `1.3.0` → `1.4.0`: vitest 5 report-file parsing, grep parse-flag fallback, `jj log` patch-flag passthrough, jest/log fidelity and related fixes. The `/rtk gain` caveat stays until measurements show the shadow/headline bias is gone.
+- Size statistics (`inBytes`/`outBytes`) use UTF-8 byte lengths instead of character counts; existing compression and annotation thresholds keep their trigger semantics.
 
 ## [1.3.2] — 2026-11-30
 

@@ -2,12 +2,20 @@ import type { PostToolDecision, ToolExecution, ToolExecutionResult } from '@deep
 import type { Config } from './config'
 import { compressWithRtk, pickShape, type CompressFailureReason, type HookOutput } from './rtk/compress'
 import { verbOf } from './rtk/rewrite'
-import type { SkipReason } from './stats'
-import { estimateSavedTokens } from './tokens'
+import type { RecallPointer, SkipReason } from './stats'
+import { estimateSavedTokens, estimateTokens } from './tokens'
 import { commandOf, decideTool, pathOf, patternOf } from './toolmap'
 
 type AcceptDecision = Extract<PostToolDecision, { kind: 'accept' }>
 type Blocks = NonNullable<AcceptDecision['content']>
+
+/** Rewrite metadata recorded for one call; read back by the annotator. */
+interface RewriteInfo {
+  readonly from: string
+  readonly to: string
+  readonly proposal?: string
+  readonly fallback?: boolean
+}
 
 /**
  * Content that already shows a compression (or another plugin's) mark.
@@ -53,6 +61,7 @@ export interface CompressLayerOptions {
     outBytes: number,
     savedTokens: number,
     ms: number,
+    netSavedTokens: number,
   ) => void
   /** Session counters: one call per deliberately skipped result. */
   readonly onSkipped?: (exec: ToolExecution, reason: SkipReason) => void
@@ -64,6 +73,8 @@ export interface CompressLayerOptions {
    * transformer shares the waterfall.
    */
   readonly onForeignTransform?: () => void
+  /** Called after an accepted compression with any recovery pointer it exposed. */
+  readonly onRecall?: (exec: ToolExecution, pointer: RecallPointer) => void
 }
 
 /** Extract the plain text of a result when every block is text. */
@@ -79,6 +90,32 @@ function textOf(blocks: readonly { type: string; text?: string }[]): string | un
 /** Whether a downstream decision replaced the value instead of the content. */
 function replacedValue(decision: PostToolDecision): boolean {
   return decision.kind === 'accept' && Object.hasOwn(decision, 'value')
+}
+
+/**
+ * Structural equality for downstream content blocks.
+ *
+ * A downstream listener may rebuild an equal array to annotate metadata or copy
+ * the result. That is not a foreign transformation and must not disable
+ * compression; a changed block (or text) is.
+ */
+function sameContent(left: Blocks, right: Blocks): boolean {
+  if (left === right) return true
+  if (left.length !== right.length) return false
+  try {
+    return JSON.stringify(left) === JSON.stringify(right)
+  } catch {
+    return false
+  }
+}
+
+/** Model-facing rewrite note, or `undefined` when annotation is off/below threshold. */
+function rewriteNote(rewrite: RewriteInfo | undefined, config: Config, bodyLength: number | undefined): string | undefined {
+  if (rewrite === undefined || !config.annotateRewrites) return undefined
+  if (bodyLength !== undefined && bodyLength < config.annotateMinBytes) return undefined
+  if (rewrite.fallback === true) return `[rtk] fell back: ${rewrite.from}`
+  const named = config.annotateStyle === 'full' ? rewrite.to : (rewrite.proposal ?? rewrite.to)
+  return `[rtk] ran: ${named}`
 }
 
 /**
@@ -124,12 +161,12 @@ export function createCompressLayer(options: CompressLayerOptions) {
     }
 
     const decision = decideTool(exec.name, config)
-    const wantsAnnotation = rewrite !== undefined && config.annotateRewrites
     const text = textOf(content)
+    const rewriteAnnotation = rewriteNote(rewrite, config, text?.length)
     options.log?.(
-      `result ${exec.name}: isError=${String(result.isError)} blocks=${String(content.length)} text=${String(text?.length ?? -1)} compress=${String(decision.compress)} annotate=${String(wantsAnnotation)}`,
+      `result ${exec.name}: isError=${String(result.isError)} blocks=${String(content.length)} text=${String(text?.length ?? -1)} compress=${String(decision.compress)} annotate=${String(rewriteAnnotation !== undefined)}`,
     )
-    if (!decision.compress && !wantsAnnotation) return undefined
+    if (!decision.compress && rewriteAnnotation === undefined) return undefined
     // Never turn a failed, bodyless result into an annotation-only body: the
     // model would lose the failure text and see a command that "printed nothing".
     if (result.isError && (text === undefined || text === '')) return undefined
@@ -138,6 +175,7 @@ export function createCompressLayer(options: CompressLayerOptions) {
     const pattern = patternOf(exec.arguments)
 
     let compressed: HookOutput | null = null
+    let acceptedSpillHint: string | undefined
     if (decision.compress && !result.isError && text !== undefined) {
       const shape = pickShape(path, text)
       // A file-reading or search call is left alone unless the caller opted in:
@@ -171,14 +209,46 @@ export function createCompressLayer(options: CompressLayerOptions) {
         })
         const elapsed = Date.now() - started
         if (outcome.kind === 'ok') {
-          compressed = outcome.output
-          // Price both texts instead of the byte delta: a compression that drops
-          // ASCII while keeping CJK saves fewer tokens than its byte count suggests.
-          const savedTokens = estimateSavedTokens(text, compressed.text)
-          options.onCompressed?.(exec, text.length, compressed.text.length, savedTokens, elapsed)
-          options.log?.(
-            `compress ${exec.name}: ${String(text.length)} -> ${String(compressed.text.length)} B in ${String(elapsed)} ms`,
-          )
+          const candidate = outcome.output
+          const candidateNotes: string[] = []
+          if (rewriteAnnotation !== undefined) candidateNotes.push(rewriteAnnotation)
+          if (candidate.note !== undefined) candidateNotes.push(`[rtk] ${candidate.note}`)
+          const candidateSpill = config.spillOriginal === 'off'
+            ? undefined
+            : await options.spillOf?.(exec, text, candidate.text.includes('rtk recall'))
+          if (candidateSpill !== undefined) candidateNotes.push(candidateSpill)
+          const finalBody = candidateNotes.length === 0
+            ? candidate.text
+            : `${candidateNotes.join('\n')}\n${candidate.text}`
+          const rewriteWorld = rewriteAnnotation === undefined ? text : `${rewriteAnnotation}\n${text}`
+          const decisionGain = estimateTokens(rewriteWorld) - estimateTokens(finalBody)
+          if (decisionGain > 0) {
+            compressed = candidate
+            acceptedSpillHint = candidateSpill
+            const inBytes = Buffer.byteLength(text, 'utf8')
+            const outBytes = Buffer.byteLength(finalBody, 'utf8')
+            // Price both texts instead of the byte delta: a compression that drops
+            // ASCII while keeping CJK saves fewer tokens than its byte count suggests.
+            const savedTokens = estimateSavedTokens(text, candidate.text)
+            const netSavedTokens = estimateTokens(text) - estimateTokens(finalBody)
+            options.onCompressed?.(exec, inBytes, outBytes, savedTokens, elapsed, netSavedTokens)
+            const hash = /rtk recall ([0-9a-f]{6,})\b/i.exec(finalBody)?.[1]
+            const spill = /^\[rtk\] original saved: (.+?)(?: — |$)/m.exec(finalBody)?.[1]
+            if (hash !== undefined || spill !== undefined) {
+              options.onRecall?.(exec, {
+                ...(hash === undefined ? {} : { hash }),
+                ...(spill === undefined ? {} : { spill }),
+              })
+            }
+            options.log?.(
+              `compress ${exec.name}: ${String(inBytes)} -> ${String(outBytes)} B in ${String(elapsed)} ms (net ${String(netSavedTokens)} tok)`,
+            )
+          } else {
+            options.onSkipped?.(exec, 'noop')
+            options.log?.(
+              `compress ${exec.name}: rejected after notes (decision gain ${String(decisionGain)} tok) in ${String(elapsed)} ms`,
+            )
+          }
         } else if (outcome.kind === 'noop') {
           // A cancelled call is a no-op result but not a skipped result; it
           // must not show up as "no gain" in the session counters.
@@ -201,32 +271,14 @@ export function createCompressLayer(options: CompressLayerOptions) {
 
     const body = compressed?.text ?? text
     const notes: string[] = []
-    // The annotation names a ~130-character absolute path in 'full' style; on a
-    // short result it costs more than the rewrite saved, so it is only added
-    // once the body is large enough to make it noise. Non-text results have no
-    // comparable size — keep the signal there.
-    if (
-      wantsAnnotation &&
-      rewrite !== undefined &&
-      (body === undefined || body.length >= config.annotateMinBytes)
-    ) {
-      if (rewrite.fallback === true) {
-        notes.push(`[rtk] fell back: ${rewrite.from}`)
-      } else {
-        // Short style names the bare `rtk …` proposal; the absolute path costs
-        // ~130 characters per annotated result and is already in /rtk status.
-        const named = config.annotateStyle === 'full' ? rewrite.to : (rewrite.proposal ?? rewrite.to)
-        notes.push(`[rtk] ran: ${named}`)
-      }
-    }
+    // Annotation eligibility is decided against the original text R, in both
+    // the compressed and uncompressed worlds; compression must not hide a note
+    // to make its net-savings calculation look better.
+    if (rewriteAnnotation !== undefined) notes.push(rewriteAnnotation)
     // rtk's own note (converted Read output) travels first: the model must see
     // it before it considers the body authoritative.
     if (compressed?.note !== undefined) notes.push(`[rtk] ${compressed.note}`)
-    if (compressed !== null && text !== undefined && config.spillOriginal !== 'off') {
-      const offeredRecall = compressed.text.includes('rtk recall')
-      const hint = await options.spillOf?.(exec, text, offeredRecall)
-      if (hint !== undefined) notes.push(hint)
-    }
+    if (compressed !== null && acceptedSpillHint !== undefined) notes.push(acceptedSpillHint)
     if (notes.length === 0 && compressed === null) return undefined
 
     // Unreadable content (images, mixed blocks): prepend the notes as their own
@@ -253,9 +305,7 @@ export function createCompressLayer(options: CompressLayerOptions) {
       next: () => Promise<PostToolDecision>,
       rewriteOf: (
         exec: object,
-      ) =>
-        | { readonly from: string; readonly to: string; readonly proposal?: string; readonly fallback?: boolean }
-        | undefined,
+      ) => RewriteInfo | undefined,
     ): Promise<PostToolDecision> {
       const base = await next()
       try {
@@ -263,9 +313,25 @@ export function createCompressLayer(options: CompressLayerOptions) {
         // A downstream `value` replacement re-renders the result; overriding it
         // with content would silently discard their decision.
         if (replacedValue(base)) return base
-        const content = base.content ?? result.content
-        if (base.content !== undefined && base.content !== result.content) options.onForeignTransform?.()
-        const blocks = await run(exec, result, content, rewriteOf(exec))
+        const downstreamContent = base.content
+        const content = downstreamContent ?? result.content
+        const rewrite = rewriteOf(exec)
+        if (downstreamContent !== undefined && downstreamContent !== result.content) {
+          const foreign = !sameContent(downstreamContent, result.content)
+          if (foreign) {
+            options.onForeignTransform?.()
+            // Respect another listener's content. Do not compress or rewrite it;
+            // only an independent rewrite annotation may still explain the call.
+            const note = rewriteNote(rewrite, config, textOf(downstreamContent)?.length)
+            if (note === undefined) return base
+            return {
+              kind: 'accept',
+              content: [{ type: 'text', text: note }, ...downstreamContent],
+              ...(base.additionalContexts !== undefined ? { additionalContexts: base.additionalContexts } : {}),
+            }
+          }
+        }
+        const blocks = await run(exec, result, content, rewrite)
         if (blocks === undefined) return base
         // Rebuild the content-carrying accept variant explicitly: spreading the
         // union member would keep the `content?: never` branch in play.

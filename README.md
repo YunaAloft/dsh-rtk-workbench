@@ -22,16 +22,16 @@
 
 ## Why this exists
 
-rtk（Rust Token Killer）站在 agent 和工具之间：把命令改写成过滤版，并在模型读到工具输出之前先压一遍。官方（rtk 1.3.0）为 18 个 AI 工具写了适配层，DSH 不在其中；社区已有几个 DSH 插件，但分别只覆盖「改写」或「裁剪」的一部分。这个插件把三件事一次补齐：**改写**（委托 rtk 的规则）、**压缩**（真 rtk 方法链，不重造引擎）、**可见**（省下的 token 进统计，也在界面上一眼看到）。失败路径全部开放：rtk 缺失、超时或返回意料之外的东西时，工具调用和没装这个插件时一样。它不注册新工具、不替换 shell 执行器、不碰模型 API。
+rtk（Rust Token Killer）站在 agent 和工具之间：把命令改写成过滤版，并在模型读到工具输出之前先压一遍。官方（内置 rtk 1.4.0）为 18 个 AI 工具写了适配层，DSH 不在其中；社区已有几个 DSH 插件，但分别只覆盖「改写」或「裁剪」的一部分。这个插件把三件事一次补齐：**改写**（委托 rtk 的规则）、**压缩**（真 rtk 方法链，不重造引擎）、**可见**（净节省的 token 进统计，也在界面上一眼看到）。失败路径全部开放：rtk 缺失、超时或返回意料之外的东西时，工具调用和没装这个插件时一样。它不注册新工具、不替换 shell 执行器、不碰模型 API。
 
 ## What you get
 
 | 能力 | 默认 | 说明 |
 |---|---|---|
-| **命令改写** | 开 | `git status` 以 `rtk git status` 执行，首行标 `[rtk] ran:`；语义守卫确认改写仍在跑原命令（`next build` 走 `rtk next`，丢参数的提案被拒），rtk 跑不起来时重放原命令并标 `[rtk] fell back:` |
-| **输出压缩** | 开（≥ 2 KB） | `rtk hook claude` 压缩大输出，文件/搜索结果默认跳过；保留 `rtk recall <hash>`，沙箱够不到 rtk 库时原文落盘并给出路径 |
-| **节省可见** | 开 | token 估算（ASCII ÷4、汉字 ×0.6）＋跨重启累计，本会话数字重启后也保留；界面药丸随时可瞥，`/rtk stats` 查明细 |
-| **/rtk 命令组** | 常驻 | `status`、`stats`、`tools`、`explain`、`doctor`、`gain`、`recall`、`on/off` |
+| **命令改写** | 开 | `git status` 以 `rtk git status` 执行，首行标 `[rtk] ran:`；语义守卫确认改写仍在跑原命令（`next build` 走 `rtk next`，丢参数或补丁管道场景被拒），Windows grep 含反斜杠转义时暂缓改写，rtk 跑不起来时重放原命令并标 `[rtk] fell back:` |
+| **输出压缩** | 开（≥ 2 KB） | `rtk hook claude` 压缩大输出，文件/搜索结果默认跳过；下游替换过的结果不二次压缩，提示后净收益不为正就保留原文；保留 `rtk recall <hash>`，沙箱够不到 rtk 库时原文落盘并给出路径 |
+| **节省可见** | 开 | 净节省按原始输出到最终文本估算（含提示，可为负；旧记录标旧口径）＋ UTF-8 体积、跨重启可靠累计；界面药丸随时可瞥，`/rtk stats` 查明细 |
+| **/rtk 命令组** | 常驻 | `status`、`stats`、`tools`、`explain`、`doctor`、`gain`、`recall [hash\|last]`、`on/off` |
 
 ## Install
 
@@ -48,6 +48,7 @@ dsh plugin --profile web add dsh-rtk-workbench
 ```
 /rtk status     # 二进制、pipeline、开关、本会话省量
 /rtk stats      # 完整报告；--json 给机器读
+/rtk recall last # 恢复本会话最近一次压缩的原文或报告落盘路径
 /rtk off ui     # 永久隐藏输入框下方的省量药丸（写回配置，重启后仍隐藏，直到 /rtk on ui）
 ```
 
@@ -63,8 +64,8 @@ dsh plugin --profile web add dsh-rtk-workbench
 ## How it works
 
 - **改写**：包装 `ToolDefinition.execute`（不重派发），保留注册表的信号融合与记账；rtk 的改写提案先过语义守卫，失败时重放原命令并标 `[rtk] fell back:`。
-- **压缩**：在 `tools/post-execute` 里先 `await next()`，再按调用形状与阈值调用 `rtk hook claude` 替换 content；文件/搜索类默认不动，原文可用 `rtk recall <hash>` 找回。
-- **可见**：宿主半提供只读 `GET /api/rtk-workbench/status`，浏览器半在 composer dock 渲染「省 X tok · ↓N%」与明细浮层；路由只回计数与枚举，经 Host/Origin 围栏与签名 Cookie 认证，未认证一律 401，切会话先显示「读取中」。
+- **压缩**：在 `tools/post-execute` 里先 `await next()`，再按调用形状与阈值调用 `rtk hook claude`；下游真替换过 content 时本层直接跳过，其余情况把标注/恢复提示计入最终净收益门后才替换 content；文件/搜索类默认不动，原文可用 `rtk recall <hash>` 或 `/rtk recall last` 找回。
+- **可见**：宿主半提供只读 `GET /api/rtk-workbench/status`，浏览器半在 composer dock 渲染「省 X tok · ↓N%」与明细浮层（净亏损显示「多花 X tok」）；路由只回计数与枚举，经 Host/Origin 围栏与签名 Cookie 认证，未认证一律 401，切会话先显示「读取中」。
 - **边界**：不注册新工具、不替换 shell、不碰模型 API；别的插件改过或宿主 spill 过的结果不会被二次处理。
 
 ```mermaid

@@ -225,6 +225,70 @@ describe('compression layer', () => {
     expect(foreign).toBe(1)
   })
 
+  it('skips compression for a real downstream replacement, preserving its blocks and adding only A1 annotation', async () => {
+    const config = baseConfig({ annotateMinBytes: 500 })
+    const compress = vi.fn(async () => ({ kind: 'ok' as const, output: { text: 'should not run' } }))
+    let foreign = 0
+    const layer = createCompressLayer({
+      binary: 'rtk',
+      timeoutMs: 50,
+      env: {},
+      config,
+      compress,
+      onForeignTransform: () => {
+        foreign += 1
+      },
+    })
+    const result = { isError: false, content: [{ type: 'text', text: 'original '.repeat(600) }] } as never
+    const downstreamBlocks = [
+      { type: 'text', text: 'downstream '.repeat(80) },
+      { type: 'image', data: 'opaque' },
+    ]
+    const additionalContexts = [{ role: 'user', content: 'kept' }]
+    const downstream = { kind: 'accept', content: downstreamBlocks, additionalContexts } as never
+    const next = async (): Promise<never> => downstream
+    const decision = (await layer.listener(exec, result, next, () => ({
+      from: 'git status',
+      to: 'rtk git status',
+      proposal: 'rtk git status',
+    }))) as { content: { type: string; text?: string; data?: string }[]; additionalContexts?: unknown }
+
+    expect(foreign).toBe(1)
+    expect(compress).not.toHaveBeenCalled()
+    expect(decision.additionalContexts).toBe(additionalContexts)
+    expect(decision.content).toHaveLength(3)
+    expect(decision.content[0]).toEqual({ type: 'text', text: '[rtk] ran: rtk git status' })
+    expect(decision.content[1]).toBe(downstreamBlocks[0])
+    expect(decision.content[2]).toBe(downstreamBlocks[1])
+  })
+
+  it('does not treat an equal rebuilt content array as foreign', async () => {
+    const config = baseConfig()
+    const compress = vi.fn(async () => ({ kind: 'ok' as const, output: { text: 'short' } }))
+    let foreign = 0
+    const layer = createCompressLayer({
+      binary: 'rtk',
+      timeoutMs: 50,
+      env: {},
+      config,
+      compress,
+      onForeignTransform: () => {
+        foreign += 1
+      },
+    })
+    const body = 'x'.repeat(4096)
+    const result = { isError: false, content: [{ type: 'text', text: body }] } as never
+    const rebuilt = { kind: 'accept', content: [{ type: 'text', text: body }] } as never
+    const next = async (): Promise<never> => rebuilt
+    const decision = (await layer.listener(exec, result, next, () => undefined)) as {
+      content: { type: string; text?: string }[]
+    }
+
+    expect(foreign).toBe(0)
+    expect(compress).toHaveBeenCalledTimes(1)
+    expect(decision.content[0]?.text).toBe('short')
+  })
+
   it('skips PTC sub-calls', async () => {
     const config = baseConfig()
     const layer = createCompressLayer({ binary: 'rtk', timeoutMs: 50, env: {}, config })

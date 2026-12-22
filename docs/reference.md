@@ -1,8 +1,8 @@
 # dsh-rtk-workbench 参考手册
 
-> 本文对应 1.3.2；已发布版本以 npm / GitHub tag 为准。
+> 本文对应 1.3.3；已发布版本以 npm / GitHub tag 为准。
 
-适用：DSH `0.2.2-rc.5`（`dshTarget`；兼容线 `0.2.x`）、rtk `1.3.0`、Node `^22.19.0 || >=24`。安装后需要重启 `dsh web`（bundle 变更不是刷新页面）。
+适用：DSH `0.2.x` 与 `0.3.0-rc.4`（见下方声明范围；发布目标以 `dshTarget` 为准）、rtk `1.4.0`、Node `^22.19.0 || >=24`。安装后需要重启 `dsh web`（bundle 变更不是刷新页面）。
 
 ## 1. 安装与验证
 
@@ -25,12 +25,12 @@ dsh plugin --profile <profile> add dsh-rtk-workbench
 | 命令 | 作用 |
 |---|---|
 | `/rtk status` | 二进制与来源、探测结果、版本、recall 库状态、pipeline 模式与健康、改写/压缩/说明开关、已打补丁的工具、本会话省量与跳过原因 |
-| `/rtk stats [--json]` | 本会话完整报告：压缩次数、输入/输出字节、耗时、按工具拆分、改写次数与回退、学习到的禁用动词、错误计数 |
+| `/rtk stats [--json]` | 本会话完整报告：压缩次数、输入/输出 UTF-8 字节、净节省（可为负）、旧口径标识、耗时、按工具拆分、改写次数与回退、学习到的禁用动词、错误计数 |
 | `/rtk tools` | 工具识别明细：`canonical`（官方名）、`alias`（如 `ops_bash`）、`explicit`（仅被显式列出） |
-| `/rtk explain <命令>` | 为什么这条命令会/不会被改写：本地预过滤（方言、排除表、熔断、`command`/`builtin`/`exec` 跳过）+ `rtk hook check` 的正式判定 |
+| `/rtk explain <命令>` | 为什么这条命令会/不会被改写：本地预过滤（方言、排除表、熔断、`command`/`builtin`/`exec` 跳过、Windows grep 反斜杠风险）+ `rtk hook check` 的正式判定 |
 | `/rtk doctor` | 逐项自检：二进制、`pipeline show/validate/status`、`methods`、`trust`、`hook claude` 往返、recall |
-| `/rtk gain` | 转发 `rtk gain`：rtk 全库统计（不是本会话）；本会话请看 `status` 的 `session` 行。插件在输出末尾追加一行口径提示（rtk 1.3.0 的 shadow/headline 已知偏差）；引擎修复 #5111/#5125 后移除 |
-| `/rtk recall <hash>` | 在宿主进程里恢复 rtk 省略的原文；模型 shell 被沙箱隔离时用它 |
+| `/rtk gain` | 转发 `rtk gain`：rtk 全库统计（不是本会话）；本会话请看 `status` 的 `session` 行。插件在输出末尾追加一行口径提示（当前内置 rtk 的 shadow/headline 已知偏差；实测确认消除前不移除） |
+| `/rtk recall <hash\|last>` | 在宿主进程里恢复 rtk 省略的原文（模型 shell 被沙箱隔离时用它）；`last` 复用本会话最近一次的 hash，只有落盘路径时报告路径与读取提示 |
 | `/rtk on\|off <rewrite\|compress\|ui>` | 开关；`rewrite`/`compress` 只对本会话生效（`/rtk off compress` 可用来排查另一个结果变换器），`ui` 会写回 profile 配置并**持久**（重启后保持），直到 `/rtk on ui` |
 | `/rtk help [topic]` | 命令列表；`topic` 可取 `pipeline`、`sandbox`、`recovery`、`config` |
 
@@ -38,9 +38,9 @@ dsh plugin --profile <profile> add dsh-rtk-workbench
 
 **界面药丸与浮层。** Web GUI 里插件在输入框下方的 composer dock 行里渲染一个药丸（与宿主的 activity/usage 同一排）——`省 12.4k tok · ↓81%`——旁边是压缩与改写次数（改写为 0 时不显示改写），守卫计数只在拒绝过之后出现。外观与宿主底栏一致：无边框、无底色，主文案用 `label-secondary`，明细用 `label-tertiary`；分隔符 `·` 两侧各留 6px、颜色用 `separator-primary`，与官方读数一致。药丸开头是一个 14px 图标加状态圆点；空间不足时药丸可被压缩，窄屏按三档收敛：≤767px 隐藏「N 次压缩 · M 次改写」，≤480px 只留「省 X tok」，≤360px 有省量时主文案收起，只留图标与圆点（待命/不可用/已关等状态词保留）。三种颜色：正常、警示（`RTK 不可用` 或注入的 pipeline 回退）、灰色（首次探测初始化、压缩已关，或状态路由始终没有应答）；首次探测较慢时显示 `RTK 初始化中`，重试成功后再转绿。点开是浮层，顺序为「健康 → 本会话 → 累计（跨重启）→ 按工具 → 最近事件 → 诊断 → 反馈与导出」；「健康」区末尾有「查看诊断 ↓」描边按钮，点击滚动到诊断区。诊断区默认折叠为「上次自检 · 时间」（请求失败为「上次自检失败 · 时间」；跨天带日期），点开看全文；运行中按钮显示「正在自检…」并提示通常需要几秒，本次成功或失败后自动展开，关闭浮层再开则默认折叠；按钮为「运行自检 / 清除 / 复制自检文本」，复制文本首行是 `自检于 …`。反馈区是「复制状态 JSON」、用途说明，以及「点击此处可查看如何解读这些数据 →」内联按钮打开的抽屉（自检怎么读 / 状态 JSON 是什么 / 为什么显示 0 / 很少 / 常见失败与下一步；Esc 或点遮罩关闭）。「本会话」的跳过原因独立成行，用中文标签加次数显示（太小 10 次 / 文件搜索 6 次 / 已带压缩标记 / 载荷过大 / 被动工具 / 试压不划算），JSON 与 `/rtk stats` 仍用原始 key。药丸在拿到第一份状态之前不显示，但首次请求失败时会显示灰色 `RTK 状态不可达` 药丸，浮层里带错误信息——这样 fail-closed 的路由是可见的，不会看起来像插件没加载。可用 `uiPill: false` 或 `/rtk off ui` 关掉；后者会写回 profile 配置，重启后仍保持关闭。
 
-**零压缩与开关。** 只改写、没压缩的会话里，药丸显示「已改写 N 次 / 本会话没有可压缩的输出」；「本会话」显示「压缩 0 次 · 改写 N 次」，并按有压缩 / 只有改写 / 结果太小 / 什么都没有四种状态给出说明，末尾固定说明「省量只统计压缩这一半，改写省下的 token 不计入这里」。设置 `RTK_DISABLED=1` 后，插件不再自动改写（压缩层仍会尝试；手动 `/rtk` 命令不受影响），`/rtk doctor` 会显示 `disabled   : RTK_DISABLED=1 (automatic rewrite skipped)`。插件启动的 rtk 进程默认带 `RTK_TELEMETRY_DISABLED=1`（关闭遥测）；你自己终端里的 rtk 不受影响。
+**零压缩与开关。** 只改写、没压缩的会话里，药丸显示「已改写 N 次 / 本会话没有可压缩的输出」；「本会话」显示「压缩 0 次 · 改写 N 次」，并按有压缩 / 只有改写 / 结果太小 / 什么都没有四种状态给出说明。省量按原始输出 R 到最终模型可见文本 B 的净估算（含改写与恢复提示）；`A = R + 改写标注`，只有 `tokens(A) > tokens(B)` 才替换压缩正文；改写本身的压缩收益仍不计入。净节省为负时药丸显示「多花 X tok」，旧账本（无 `measureVersion`）按旧口径显示并标注。设置 `RTK_DISABLED=1` 后，插件不再自动改写（压缩层仍会尝试；手动 `/rtk` 命令不受影响），`/rtk doctor` 会显示 `disabled   : RTK_DISABLED=1 (automatic rewrite skipped)`。插件启动的 rtk 进程默认带 `RTK_TELEMETRY_DISABLED=1`（关闭遥测）；你自己终端里的 rtk 不受影响。
 
-**统计持久化。** 累计与会话统计都写入 `<DSH_HOME>/rtk-workbench/stats.json`（格式 v2）：会话按最后一次活动保留最近 512 个、超过 60 天自动清理；只记计数、工具名与时间，不记命令原文或输出。宿主重启后，同一个会话的药丸会恢复到重启前的压缩与改写数字并继续累加；`statsPersist: off` 时两者都不落盘。
+**统计持久化。** 累计与会话统计都写入 `<DSH_HOME>/rtk-workbench/stats.json`（格式 v2）：会话按最后一次活动保留最近 512 个、超过 60 天自动清理；只记计数、工具名与时间，不记命令原文或输出。5 秒定时刷盘、写失败保留待写并重试，退出时等待在途写完成；新增 `netSavedTokens`/`measureVersion`，旧账本不回算，读取时标记旧口径。宿主重启后，同一个会话的药丸会恢复到重启前的数字并继续累加；`statsPersist: off` 时两者都不落盘。
 
 浏览器半只读一条宿主半挂在该 profile webserver 上的路由：`GET /api/rtk-workbench/status`（只有计数与枚举，没有命令原文、输出或路径）与 `POST /api/rtk-workbench/doctor`（跑与 `/rtk doctor` 相同的自检）。两条端点都经过宿主 client-connection 的准入检查（Host 围栏防 DNS rebinding、Origin/`sec-fetch-site` 同源检查、签名浏览器 Cookie 认证）：未认证的请求得到 401，跨站或不可信 Host 得到 403；拿不到该服务时路由 fail-closed，一律 401。`GET /status` 接受 `?session=<id>` 返回指定会话的快照（未知 id 回 `session: null`）；浏览器半从会话作用域槽位拿到当前会话 id 传参，切换会话时立即重取，快照 key 与当前会话不一致时先显示「读取中」而不是旧会话的数字。headless profile 没有 webserver，这条路由自然不存在。`/rtk doctor` 的 `web route` 行报告当前暴露状态（已认证 / fail-closed / 未挂载）。
 
@@ -107,20 +107,22 @@ lifetime   : 2 831 compressions, ~1.2M tok saved since 2026-11-05
 
 1. 结果里有 `[rtk] original saved: <path>` → 直接读该路径（沙箱内也可以）。
 2. 结果里有 `rtk recall <hash>` → 普通 shell 可读 rtk 库时执行 `rtk recall <hash>`；否则让用户运行 `/rtk recall <hash>`（宿主进程不受沙箱限制）。
-3. 两者都没有且结果明显残缺 → `/rtk doctor` 看 recall 与 pipeline 状态。
+3. 记得刚压缩过但不记得 hash → `/rtk recall last` 复用本会话最近一次恢复指针（进程内存，重启后不保留；只有 spill 路径时直接告诉你路径，不读取内容）。
+4. 两者都没有且结果明显残缺 → `/rtk doctor` 看 recall 与 pipeline 状态。
 
 ## 6. 兼容性
 
 | 组件 | 版本 |
 |---|---|
-| DeepSeek Harness | `0.2.2-rc.5`（`dshTarget`；运行期同版验证） |
-| rtk | `1.3.0`（内置；`dshRtkVersion`） |
+| DeepSeek Harness | `0.2.x` 与 `0.3.0-rc.4`（兼容区间；`dshTarget 0.3.0-rc.4`） |
+| rtk | `1.4.0`（内置；`dshRtkVersion`） |
 | Node | `^22.19.0 || >=24` |
 
 **已验证宿主。** 每次发布前新增或刷新一行；证据来自该提交上的门禁与实机冒烟。
 
 | 宿主 | rtk | 验证日期 | 证据 | 说明 |
 |---|---|---|---|---|
+| `0.3.0-rc.4` | `1.4.0` | 2026-12-22 | 1.3.3-test.1 的 win32 fat tarball：typecheck + 343 用例 + build + manifest 46/docs 14/preview + `verify-host`；headless mock：`pwsh` 改写 `git status --short`；非改写大输出 64,137 B → 8,506 B（net 13,908 tok）；web route 已认证 `200`/`OPTIONS 204`/未认证 `401`/跨源 `403`；`/rtk tools` 34 个可见工具（`getAll()`）；`/rtk status` 显示 `patched: pwsh`；`/rtk doctor` bundled rtk 1.4.0、pipeline ok、31 methods、round trip 189 B、recall reachable；`/rtk recall last` 恢复同会话原文 | 1.3.3（2026-12-23 GitHub Release）；L2 在 1.3.3-test.1 候选包上完成 |
 | `0.2.2-rc.5` | `1.3.0` | 2026-11-30 | 1.3.2 fat tarball：typecheck + 313 用例 + build + manifest/docs/preview + `verify-host`；headless 改写；命令级 `/rtk tools`（40 个工具、`patched: pwsh`）、`/rtk gain`、`/rtk doctor`（bundled rtk 1.3.0、pipeline ok、31 methods、round trip 189 B、recall reachable）；压缩 `git diff` 49,009 B → 7,448 B | 1.3.2（2026-11-30 发布） |
 | `0.2.3-alpha.3` | `1.3.0` | 2026-11-30 | 1.3.2 fat tarball：web/route `200/204/401`；agent 改写；`/rtk tools` 33 个工具（`getAll()`、`patched: pwsh`）、`/rtk gain`、`/rtk doctor`；压缩 49,009 B → 7,448 B | 1.3.2；L2 冒烟，非支持基线 |
 | `0.2.2-rc.5` | `1.2.1` | 2026-11-27 | typecheck + 293 用例 + build + manifest 46/docs 14/preview + `verify-host`；本地 tarball 冒烟：带 cookie `200` JSON、未认证 `401` JSON、`OPTIONS 204` | 1.3.1（2026-11-27 发布） |
@@ -138,15 +140,15 @@ lifetime   : 2 831 compressions, ~1.2M tok saved since 2026-11-05
 
 | 字段 | 范围 | 含义 |
 |---|---|---|
-| `engines.dsh` | `>=0.2.0-0 <0.3.0` | 可加载的宿主线 |
-| `@deepseek-ai/dsh-tools`（peer） | `>=0.1.2-rc.1 <0.3.0` | 工具运行时契约 |
+| `engines.dsh` | `>=0.2.0-0 <0.3.0-0 \|\| >=0.3.0-0 <0.4.0-0` | 可加载的宿主线（0.2 与 0.3；显式排除 0.4 预发布） |
+| `@deepseek-ai/dsh-tools`（peer） | `>=0.2.0-0 <0.3.0-0 \|\| >=0.3.0-0 <0.4.0-0` | 工具运行时契约 |
 | `@deepseek-ai/cordis`（peer） | `^4.0.2` | 插件/上下文运行时 |
 
 检查本机或指定宿主：`node scripts/verify-host.mjs`（探测本机）、`--host-version <ver>`（指定版本）、`--self-test`（自测范围匹配器）；逐项校验 `engines.dsh` 与 peer 范围，不匹配时非零退出。
 
 "已验证"指该提交上的门禁全绿，且维护者把打好的 tarball 装进干净 profile、重启宿主后跑过 `/rtk status`、`/rtk doctor`、一次改写与一次压缩；不声称覆盖所有平台 × 沙箱 × 同装组合。
 
-下表描述插件的**可观察行为**。`skipped` 多数是 spawn 之前的拒绝（太小、文件/搜索、已带标记、载荷过大、被动工具）；`noop` 是试过之后 rtk 判断不划算，仍算一次跳过。rtk 起不来、超时或输出无法解析会计入 `errors`，既不算压缩，也不算跳过。
+下表描述插件的**可观察行为**。`skipped` 多数是 spawn 之前的拒绝（太小、文件/搜索、已带标记、载荷过大、被动工具）；`noop` 是试过之后 rtk 判断不划算，或压缩正文加提示后的净收益不为正而放弃替换，仍算一次跳过。rtk 起不来、超时或输出无法解析会计入 `errors`，既不算压缩，也不算跳过。
 
 | 环境 | 改写 | 压缩 | 恢复 | 说明 |
 |---|---|---|---|---|
@@ -160,7 +162,7 @@ lifetime   : 2 831 compressions, ~1.2M tok saved since 2026-11-05
 
 `spill` 指 rtk 自己的 recall 不可达时，原文经宿主 spill 存储落盘并在结果里给出路径。
 
-**共存。** 以别名重新发布的 shell 工具（如 `ops_` 前缀）通过别名表与 `discoverShellTools` 识别；改写调用工具自己的 `execute`，所以其宿主的沙箱语义仍然生效。压缩监听器永远先 `await next()`，再变换下游决策携带的内容；别的变换器改过内容时，`/rtk status` 会显示 `observed: another result transformer changed N result(s)`，不点名插件。若别的插件持续替换我们的 `execute` 包装，插件在三次之后停止重包并在 `skipped` 里说明。已被宿主 spill 策略替换的结果带标记，不会被再次压缩。`RTK_CONFIG_DIR` 只给插件自己的 spawn 设置（且只在 `plugin-owned`/`auto` 下），用户的 `config.toml` 与 `filters.toml` 从不被覆盖。
+**共存。** 以别名重新发布的 shell 工具（如 `ops_` 前缀）通过别名表与 `discoverShellTools` 识别；改写调用工具自己的 `execute`，所以其宿主的沙箱语义仍然生效。压缩监听器永远先 `await next()`；若下游真的替换了 `content`（按键值结构判断，等值新数组不算），本层不再压缩或二次改写，只在未压缩正文达到 `annotateMinBytes` 时补独立的 `[rtk] ran:` 块，`/rtk status` 的 `observed` 计数增加，不点名插件。若别的插件持续替换我们的 `execute` 包装，插件在三次之后停止重包并在 `skipped` 里说明。已被宿主 spill 策略替换的结果带标记，不会被再次压缩。`RTK_CONFIG_DIR` 只给插件自己的 spawn 设置（且只在 `plugin-owned`/`auto` 下），用户的 `config.toml` 与 `filters.toml` 从不被覆盖。
 
 **共存矩阵。** "不可"表示两者抢同一个宿主缝，同一时刻只能有一个生效。
 
@@ -172,11 +174,11 @@ lifetime   : 2 831 compressions, ~1.2M tok saved since 2026-11-05
 | `dsh-token-saver`（在 `tools/post-execute` 裁剪） | 安全：它的裁剪标记会被识别，本层不再动那段文本 | 不会二次裁剪 |
 | `billion-context`（折叠旧对话、ACP 标记） | 安全：带 ACP 标记的内容直接跳过 | 无需处理 |
 
-**语义守卫。** 执行改写结果前，插件逐段确认它仍在执行原命令：普通前缀（`git status` → `rtk git status`）、`gradle` → `gradlew` 映射、`next build [args]` → `rtk next [args]` 映射（rtk 的 `next` 固定注入 `build` 子命令，所以没有丢参数）、路径与行数都保留的 `read` 映射，或透明包装内的 rtk 插入（`env`/`timeout`/`time`/`nohup`/`nice`/`uv run`/`nocorrect`/`noglob`；包装参数与内层命令逐词保留（空白按 shell 语义规范化），`command`/`builtin`/`exec` 永不接受）。复合命令按段组装：守卫拒绝的段保留原文，通过的段用 rtk 形态（`command grep … && git status` → `command grep … && rtk git status`）。补丁类命令（`git diff`、`git show`、`git log -p`、`git stash show -p`）的 stdout 被管道交给下游时不改写：rtk 会把补丁换成摘要表，`head`/`grep`/脚本会读到另一份字节；该段保留原文，其余段仍按上面的规则处理。任何丢了参数的提案——rtk 1.3.0 仍会把 `python -m pytest` 变成 `rtk pytest`——会被拒绝，原命令照跑，并在 `/rtk stats` 的 `guard` 计数里体现。`/rtk explain <命令>` 给出判定并说明是哪种映射证明的等价。被拒的改写仍会照常走 post-execute 压缩。
+**语义守卫。** 执行改写结果前，插件逐段确认它仍在执行原命令：普通前缀（`git status` → `rtk git status`）、`gradle` → `gradlew` 映射、`next build [args]` → `rtk next [args]` 映射（rtk 的 `next` 固定注入 `build` 子命令，所以没有丢参数）、路径与行数都保留的 `read` 映射，或透明包装内的 rtk 插入（`env`/`timeout`/`time`/`nohup`/`nice`/`uv run`/`nocorrect`/`noglob`；包装参数与内层命令逐词保留（空白按 shell 语义规范化），`command`/`builtin`/`exec` 永不接受）。复合命令按段组装：守卫拒绝的段保留原文，通过的段用 rtk 形态（`command grep … && git status` → `command grep … && rtk git status`）。补丁类命令（`git diff`、`git show`、`git log -p`、`git stash show -p`）的 stdout 被管道交给下游时不改写：rtk 会把补丁换成摘要表，`head`/`grep`/脚本会读到另一份字节；该段保留原文，其余段仍按上面的规则处理。Windows 下 `grep` 段含反斜杠转义时本地暂缓改写（rtk 1.4.0 的 MSYS argv 会丢反斜杠，上游 #5579；修复 #5580 稳定版发布后移除）。任何丢了参数的提案——包括 `pnpm lint` → `rtk lint`——会被拒绝，原命令照跑，并在 `/rtk stats` 的 `guard` 计数里体现。`/rtk explain <命令>` 给出判定并说明是哪种映射证明的等价。被拒的改写仍会照常走 post-execute 压缩。
 
-**token 口径。** 节省量由压缩发生时的前后文本各自估算：ASCII 稠密字符按每字符 0.25 token，汉字与全角形式按每字符 0.6 token。绝不用字节差反推，因为中英混排没有统一的字节/token 比。所有界面——`/rtk stats`、`--json`、药丸、浮层、基准脚本与 README——读同一个函数；`tests/tokens.test.ts` 钉住公式，`tests/benchmark-tokens.test.ts` 保证基准脚本里的副本同步。它是估算，不是服务商计费口径。
+**token 口径。** 估算公式：ASCII 稠密字符按每字符 0.25 token，汉字与全角形式按每字符 0.6 token；绝不用字节差反推。`savedTokens` 只算压缩正文；`netSavedTokens = tokens(R) − tokens(B)` 从原始输出 R 到最终可见文本 B（含改写/恢复提示，可为负）计算；`measureVersion = 2` 标识新口径，旧账本不回算。体积统计用 UTF-8 字节（`Buffer.byteLength`），压缩/标注阈值在 1.3.3 保持既有触发语义。所有界面——`/rtk stats`、`--json`、药丸、浮层、基准脚本与 README——读同一套函数；它是估算，不是服务商计费口径。
 
-**版本策略。** 平台子包与主包同版本并记录内置 rtk 版本；DSH 升级后按新 tag 重跑兼容检查再发版。rtk 的参考源码用与内置二进制一致的发布 tag（`v1.3.0`），不用 `develop`。
+**版本策略。** 平台子包与主包同版本并记录内置 rtk 版本；DSH 升级后按新 tag 重跑兼容检查再发版。rtk 的参考源码应与内置二进制使用同一发布 tag（当前内置 `1.4.0`；本轮不改只读 `references/`），不用 `develop`。
 
 ## 7. 故障排查
 
@@ -210,9 +212,9 @@ lifetime   : 2 831 compressions, ~1.2M tok saved since 2026-11-05
 - 把 rtk 当纯函数用（`rtk rewrite` 字符串进出、`rtk hook claude` JSON 进出）；DSH 没有可装的 hook。
 - pipeline 通过 `RTK_CONFIG_DIR` 自管；`auto` 在用户 pipeline 已能压缩时撤掉覆盖。
 - 改写失败重放原命令并拉黑该动词，坏环境退化成"普通命令"而不是"坏命令"。
-- 压缩范围按调用形状决定（文件/搜索不动）；rtk recall 不可达时把原文落盘。
+- 压缩范围按调用形状决定（文件/搜索不动）；下游改过的内容不二次压缩；rtk recall 不可达时把原文落盘；最终提示计入净收益门。
 - 会话计数与累计都会写入 `<DSH_HOME>/rtk-workbench/stats.json`（v2）：会话按最后活动保留最近 512 个、超过 60 天清理；只存计数，不存命令与输出。
-- 节省量在压缩发生时按前后文本估算并以 token 累计，不是服务商计费口径。
+- 节省量按 R→B 净估算累计（旧字段保留压缩正文口径，旧账本标记），体积用 UTF-8 字节；不是服务商计费口径。
 - 浏览器半不写任何东西：只读一条路由、只渲染，随插件生命周期释放轮询与样式。
 - Windows 受限沙箱直接跳过改写（rtk 无法派生子进程），压缩不受影响。
 - 改写结果先过语义守卫：只接受前缀、`gradle→gradlew`、参数保留的 `next build→rtk next` 与 `read` 映射，其余退回原命令。

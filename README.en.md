@@ -22,16 +22,16 @@
 
 ## Why this exists
 
-rtk (Rust Token Killer) sits between the agent and its tools: it rewrites a command into a filtered form and condenses output before the model reads it. It ships adapters for 18 AI tools (as of rtk 1.3.0) — DSH is not one of them — and the community plugins for DSH each cover only part of rewriting or trimming. This plugin closes the loop: **rewrite** (delegated to rtk's rules), **compress** (rtk's own method chain, no reimplementation), **show** (savings land in the counters and are visible in the UI). Every failure path stays open: with rtk missing, slow or answering something unexpected, a tool call behaves exactly as if this plugin were not installed. It registers no new tool, replaces no shell executor and touches no model API.
+rtk (Rust Token Killer) sits between the agent and its tools: it rewrites a command into a filtered form and condenses output before the model reads it. It ships adapters for 18 AI tools (bundled rtk 1.4.0) — DSH is not one of them — and the community plugins for DSH each cover only part of rewriting or trimming. This plugin closes the loop: **rewrite** (delegated to rtk's rules), **compress** (rtk's own method chain, no reimplementation), **show** (net token savings land in the counters and are visible in the UI). Every failure path stays open: with rtk missing, slow or answering something unexpected, a tool call behaves exactly as if this plugin were not installed. It registers no new tool, replaces no shell executor and touches no model API.
 
 ## What you get
 
 | Capability | Default | Notes |
 |---|---|---|
-| **Command rewriting** | on | `git status` runs as `rtk git status` and the result starts with `[rtk] ran:`; the semantic guard proves the rewrite still runs the original command (`next build` maps to `rtk next`, a proposal that drops an argument is refused), and a failed rewrite replays the original with `[rtk] fell back:` |
-| **Output compression** | on (≥ 2 KB) | `rtk hook claude` condenses large output; file and search results are skipped by default; `rtk recall <hash>` stays available, and a sandboxed shell gets a spilled path it can read |
-| **Visible savings** | on | Token estimate (ASCII ÷4, CJK ×0.6) plus cross-restart totals, and this conversation's numbers survive a restart too; the pill is there at a glance, `/rtk stats` has the detail |
-| **/rtk commands** | always | `status`, `stats`, `tools`, `explain`, `doctor`, `gain`, `recall`, `on/off` |
+| **Command rewriting** | on | `git status` runs as `rtk git status` and the result starts with `[rtk] ran:`; the semantic guard proves the rewrite still runs the original command (`next build` maps to `rtk next`; dropped arguments or piped patch producers are refused), Windows grep with backslash escapes is deferred, and a failed rewrite replays the original with `[rtk] fell back:` |
+| **Output compression** | on (≥ 2 KB) | `rtk hook claude` condenses large output; file and search results are skipped by default; content replaced downstream is not compressed again, and notes that erase the net gain keep the original; `rtk recall <hash>` stays available, and a sandboxed shell gets a spilled path it can read |
+| **Visible savings** | on | Net savings price the raw output against the final text (notes included, may be negative; old records are marked legacy) plus UTF-8 sizes and reliable cross-restart totals; the pill is there at a glance, `/rtk stats` has the detail |
+| **/rtk commands** | always | `status`, `stats`, `tools`, `explain`, `doctor`, `gain`, `recall [hash\|last]`, `on/off` |
 
 ## Install
 
@@ -48,6 +48,7 @@ You can also install the GitHub release asset `dsh-rtk-workbench-<platform>.tgz`
 ```
 /rtk status     # binary, pipeline, switches, this session's savings
 /rtk stats      # full report; --json for machines
+/rtk recall last # restore this session's latest compressed original or report the spill path
 /rtk off ui     # hide the savings pill for good (writes the profile config; stays hidden across restarts until /rtk on ui)
 ```
 
@@ -63,8 +64,8 @@ Then work as usual: `git status` in a large repository becomes a compact listing
 ## How it works
 
 - **Rewrite**: wraps `ToolDefinition.execute` (it does not re-dispatch), keeping the registry's signal fusion and accounting intact; rtk's proposal must pass the semantic guard, and a failed rewrite replays the original command marked `[rtk] fell back:`.
-- **Compress**: runs in `tools/post-execute`, always after `await next()`, then calls `rtk hook claude` for shapes above the threshold and replaces the content; file/search results stay untouched, and the original stays recoverable via `rtk recall <hash>`.
-- **Show**: the host half serves one read-only `GET /api/rtk-workbench/status`; the browser half renders `saved X tok · ↓N%` in the composer dock with a details overlay. The route answers counts and enums only, behind the client-connection fence (Host/Origin checks plus the signed cookie, 401 otherwise), and a session switch shows "loading" instead of the previous numbers.
+- **Compress**: runs in `tools/post-execute`, always after `await next()`, then calls `rtk hook claude` for shapes above the threshold; if downstream really replaced the content this layer skips it, otherwise annotations and recovery hints are included in the final net-gain gate before replacing content. File/search results stay untouched, and the original stays recoverable via `rtk recall <hash>` or `/rtk recall last`.
+- **Show**: the host half serves one read-only `GET /api/rtk-workbench/status`; the browser half renders `saved X tok · ↓N%` in the composer dock with a details overlay (a net loss shows `cost X extra tok`). The route answers counts and enums only, behind the client-connection fence (Host/Origin checks plus the signed cookie, 401 otherwise), and a session switch shows "loading" instead of the previous numbers.
 - **Boundaries**: no new tool, no shell replacement, no model API; results already changed by another transformer or by the host spill policy are left alone.
 
 ```mermaid

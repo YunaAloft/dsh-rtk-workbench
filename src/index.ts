@@ -159,9 +159,7 @@ export function apply(ctx: Context, rawConfig: ConfigShape): void {
     sessions: () => sessionSource?.() ?? {},
   })
   lifetime.load()
-  ctx.effect(() => () => {
-    void lifetime.dispose()
-  })
+  ctx.effect(() => () => lifetime.dispose())
   const { env, configDir } = pipelineEnv(config.pipelineMode)
   /**
    * Live pipeline state. `mode` starts as what the config asked for, then `auto`
@@ -385,10 +383,11 @@ export function apply(ctx: Context, rawConfig: ConfigShape): void {
     cwdOf: (exec) => callCwd(ctx, exec),
     timeoutOf: () => coldStartTimeout(config, capability.state),
     spillOf,
-    onCompressed: (exec, inBytes, outBytes, savedTokens, ms) => {
-      stats.recordCompress(exec, inBytes, outBytes, savedTokens, ms)
-      lifetime.record({ kind: 'compress', inBytes, outBytes, savedTokens })
+    onCompressed: (exec, inBytes, outBytes, savedTokens, ms, netSavedTokens) => {
+      stats.recordCompress(exec, inBytes, outBytes, savedTokens, ms, netSavedTokens)
+      lifetime.record({ kind: 'compress', inBytes, outBytes, savedTokens, netSavedTokens })
     },
+    onRecall: (exec, pointer) => stats.recordRecall(exec, pointer),
     onSkipped: (exec, reason) => stats.recordSkipped(exec, reason),
     onFailed: (exec, reason) => {
       stats.recordError(exec, reason === 'timeout' ? 'timeout' : 'rtk')
@@ -535,6 +534,7 @@ export function apply(ctx: Context, rawConfig: ConfigShape): void {
         }
       },
       lifetime: () => lifetime.snapshot(),
+      lastRecall: (agent: unknown) => stats.lastRecall(stats.keyOfAgent(agent)),
       rewrites: () => ({
         calls: rewrites.rewriteCount(),
         fallbacks: rewrites.fallbackCount(),
