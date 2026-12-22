@@ -1,7 +1,7 @@
 import type { ToolExecution } from '@deepseek-ai/dsh-tools'
 import { formatBytes } from './format'
 import type { LifetimeTotals } from './stats-file'
-import { formatTokens } from './tokens'
+import { formatTokens, MEASURE_VERSION } from './tokens'
 
 /** Re-exported so callers keep one import site for the session report. */
 export { formatBytes }
@@ -15,6 +15,13 @@ export interface ToolSaving {
   inBytes: number
   outBytes: number
   savedTokens: number
+  netSavedTokens: number
+}
+
+/** Last recovery pointer exposed by an accepted compression in this process. */
+export interface RecallPointer {
+  readonly hash?: string
+  readonly spill?: string
 }
 
 /** One observed result, for the "what just happened" list. */
@@ -34,6 +41,8 @@ export interface SessionStats {
   inBytes: number
   outBytes: number
   savedTokens: number
+  netSavedTokens: number
+  measureVersion: number
   compressMs: number
   /** Applied rewrites for this session (the process-wide counter is separate). */
   rewrites: number
@@ -42,6 +51,8 @@ export interface SessionStats {
   errors: { rtk: number; timeout: number }
   lastAt: number
   recent: RecentEvent[]
+  /** Memory-only recovery pointer; cleared on restart (no raw text stored). */
+  lastRecall?: RecallPointer
 }
 
 /** Tool row of the JSON status payload. */
@@ -51,6 +62,7 @@ export interface ToolSnapshot {
   readonly inBytes: number
   readonly outBytes: number
   readonly savedTokens: number
+  readonly netSavedTokens: number
 }
 
 /** JSON-safe view of one session, served to the web UI. */
@@ -60,6 +72,8 @@ export interface SessionSnapshot {
   readonly inBytes: number
   readonly outBytes: number
   readonly savedTokens: number
+  readonly netSavedTokens: number
+  readonly measureVersion: number
   readonly ms: number
   readonly ratio: number
   /** Applied rewrites for this session. */
@@ -80,6 +94,8 @@ export interface SessionRecord {
   inBytes: number
   outBytes: number
   savedTokens: number
+  netSavedTokens: number
+  measureVersion: number
   compressMs: number
   rewrites: number
   skipped: Record<SkipReason, number>
@@ -104,6 +120,8 @@ function emptyStats(): SessionStats {
     inBytes: 0,
     outBytes: 0,
     savedTokens: 0,
+    netSavedTokens: 0,
+    measureVersion: MEASURE_VERSION,
     compressMs: 0,
     rewrites: 0,
     byTool: new Map(),
@@ -130,6 +148,16 @@ const RECENT_LIMIT = 20
 /** Coerce a persisted number to a non-negative finite value. */
 function num(value: unknown): number {
   return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0
+}
+
+/** Signed numeric field; net savings may legitimately be negative. */
+function signed(value: unknown): number {
+  return typeof value === 'number' && Number.isFinite(value) ? value : 0
+}
+
+/** Human-readable estimated savings, including an honest loss label. */
+function tokenSavings(value: number): string {
+  return value < 0 ? `${formatTokens(Math.abs(value))} tok added` : `${formatTokens(value)} tok saved`
 }
 
 /** Restore one recent event, dropping anything malformed. */
@@ -173,6 +201,7 @@ function parseSessionRecord(raw: unknown): SessionStats | undefined {
         inBytes: num(item.inBytes),
         outBytes: num(item.outBytes),
         savedTokens: num(item.savedTokens),
+        netSavedTokens: 0,
       })
     }
   }
@@ -185,11 +214,27 @@ function parseSessionRecord(raw: unknown): SessionStats | undefined {
   const lastAt = num(record.lastAt)
   // A record without a timestamp was never written by this plugin; drop it.
   if (lastAt === 0) return undefined
+  const measureVersion = record.measureVersion === MEASURE_VERSION ? MEASURE_VERSION : 1
+  if (measureVersion === MEASURE_VERSION) {
+    for (const [name, row] of byTool) {
+      const rawRow = Array.isArray(record.byTool)
+        ? (record.byTool as unknown[]).find((entry) => {
+            return entry !== null && typeof entry === 'object' && (entry as { name?: unknown }).name === name
+          })
+        : undefined
+      const rawNet = rawRow !== null && typeof rawRow === 'object'
+        ? signed((rawRow as Record<string, unknown>).netSavedTokens)
+        : 0
+      row.netSavedTokens = rawNet
+    }
+  }
   return {
     compressions: num(record.compressions),
     inBytes: num(record.inBytes),
     outBytes: num(record.outBytes),
     savedTokens: num(record.savedTokens),
+    netSavedTokens: measureVersion === MEASURE_VERSION ? signed(record.netSavedTokens) : 0,
+    measureVersion,
     compressMs: num(record.compressMs),
     rewrites: num(record.rewrites),
     byTool,
@@ -242,6 +287,8 @@ export function createStats(seed: Record<string, unknown> = {}) {
    *   derived from the byte delta: mixed Chinese and English text has no single
    *   bytes-per-token ratio).
    * @param ms - wall time of the round trip.
+   * @param netSavedTokens - estimated tokens from original R to final model text B;
+   *   may be negative when rewrite/spill notes cost more than compression saves.
    */
   function recordCompress(
     exec: Pick<ToolExecution, 'agent' | 'name'>,
@@ -249,18 +296,34 @@ export function createStats(seed: Record<string, unknown> = {}) {
     outBytes: number,
     savedTokens: number,
     ms: number,
+    netSavedTokens: number = savedTokens,
   ): void {
     const stats = bucket(keyOf(exec))
-    const tool = stats.byTool.get(exec.name) ?? { calls: 0, inBytes: 0, outBytes: 0, savedTokens: 0 }
+    if (stats.measureVersion !== MEASURE_VERSION) {
+      // Restored legacy records only knew compression-body savings. Start the
+      // net counter cleanly instead of presenting old bytes as new net tokens.
+      stats.measureVersion = MEASURE_VERSION
+      stats.netSavedTokens = 0
+      for (const row of stats.byTool.values()) row.netSavedTokens = 0
+    }
+    const tool = stats.byTool.get(exec.name) ?? {
+      calls: 0,
+      inBytes: 0,
+      outBytes: 0,
+      savedTokens: 0,
+      netSavedTokens: 0,
+    }
     tool.calls += 1
     tool.inBytes += inBytes
     tool.outBytes += outBytes
     tool.savedTokens += savedTokens
+    tool.netSavedTokens += netSavedTokens
     stats.byTool.set(exec.name, tool)
     stats.compressions += 1
     stats.inBytes += inBytes
     stats.outBytes += outBytes
     stats.savedTokens += savedTokens
+    stats.netSavedTokens += netSavedTokens
     stats.compressMs += ms
     stats.lastAt = Date.now()
     stats.recent.push({
@@ -298,6 +361,29 @@ export function createStats(seed: Record<string, unknown> = {}) {
     active = key
   }
 
+  /** Remember the latest recovery pointer for this session (memory only). */
+  function recordRecall(
+    exec: Pick<ToolExecution, 'agent'>,
+    pointer: RecallPointer,
+  ): void {
+    const key = keyOf(exec)
+    const stats = bucket(key)
+    stats.lastRecall = {
+      ...(pointer.hash === undefined ? {} : { hash: pointer.hash }),
+      ...(pointer.spill === undefined ? {} : { spill: pointer.spill }),
+    }
+  }
+
+  /** Latest recovery pointer for one session, if this process recorded one. */
+  function lastRecall(key: string): RecallPointer | undefined {
+    const record = sessions.get(key)?.lastRecall
+    if (record === undefined) return undefined
+    return {
+      ...(record.hash === undefined ? {} : { hash: record.hash }),
+      ...(record.spill === undefined ? {} : { spill: record.spill }),
+    }
+  }
+
   /**
    * The sessions worth persisting, JSON-safe and without the anonymous bucket.
    * Called by the lifetime store on every flush.
@@ -311,6 +397,8 @@ export function createStats(seed: Record<string, unknown> = {}) {
         inBytes: stats.inBytes,
         outBytes: stats.outBytes,
         savedTokens: stats.savedTokens,
+        netSavedTokens: stats.netSavedTokens,
+        measureVersion: stats.measureVersion,
         compressMs: stats.compressMs,
         rewrites: stats.rewrites,
         skipped: { ...stats.skipped },
@@ -335,13 +423,14 @@ export function createStats(seed: Record<string, unknown> = {}) {
     if (stats === undefined) return []
     const lines: string[] = []
     if (stats.compressions > 0) {
-      const saved = stats.inBytes - stats.outBytes
-      const pct = stats.inBytes === 0 ? 0 : Math.round((saved / stats.inBytes) * 100)
+      const legacy = stats.measureVersion !== MEASURE_VERSION
+      const tokenValue = legacy ? stats.savedTokens : stats.netSavedTokens
+      const pct = stats.inBytes === 0 ? '0%' : `${stats.outBytes <= stats.inBytes ? '-' : '+'}${String(Math.abs(Math.round((1 - stats.outBytes / stats.inBytes) * 100)))}%`
       const rewrite = counters.calls === 0 ? '' : `, ${String(counters.calls)} rewrites`
       const fallback = counters.fallbacks === 0 ? '' : `, ${String(counters.fallbacks)} fallback`
       lines.push(
         `session    : ${String(stats.compressions)} compressions ${formatBytes(stats.inBytes)} → ${formatBytes(stats.outBytes)} ` +
-          `(-${String(pct)}%, ~${formatTokens(stats.savedTokens)} tok saved), ${(stats.compressMs / 1000).toFixed(1)} s${rewrite}${fallback}`,
+          `(${pct}, ~${tokenSavings(tokenValue)}${legacy ? ' (legacy measure)' : ''}), ${(stats.compressMs / 1000).toFixed(1)} s${rewrite}${fallback}`,
       )
     }
     const skipped = Object.entries(stats.skipped).filter(([, count]) => count > 0)
@@ -355,8 +444,10 @@ export function createStats(seed: Record<string, unknown> = {}) {
       lines.push(`guard      : ${String(counters.guards)} rewrite(s) rejected as unsafe (original ran)`)
     }
     if (lifetime !== undefined && lifetime.compressions > 0) {
+      const legacy = lifetime.measureVersion !== MEASURE_VERSION
+      const tokenValue = legacy ? lifetime.savedTokens : lifetime.netSavedTokens
       lines.push(
-        `lifetime   : ${String(lifetime.compressions)} compressions, ~${formatTokens(lifetime.savedTokens)} tok saved since ${lifetime.updatedAt.slice(0, 10)}`,
+        `lifetime   : ${String(lifetime.compressions)} compressions, ~${tokenSavings(tokenValue)}${legacy ? ' (legacy measure)' : ''} since ${lifetime.updatedAt.slice(0, 10)}`,
       )
     }
     return lines
@@ -371,11 +462,12 @@ export function createStats(seed: Record<string, unknown> = {}) {
    */
   function formatReport(key: string, counters: RewriteCounters, lifetime?: LifetimeTotals): string {
     const stats = bucket(key)
-    const saved = stats.inBytes - stats.outBytes
-    const pct = stats.inBytes === 0 ? 0 : Math.round((saved / stats.inBytes) * 100)
+    const legacy = stats.measureVersion !== MEASURE_VERSION
+    const tokenValue = legacy ? stats.savedTokens : stats.netSavedTokens
+    const pct = stats.inBytes === 0 ? '0%' : `${stats.outBytes <= stats.inBytes ? '-' : '+'}${String(Math.abs(Math.round((1 - stats.outBytes / stats.inBytes) * 100)))}%`
     const lines = [
       `session    : ${key}`,
-      `compress   : ${String(stats.compressions)} calls, ${formatBytes(stats.inBytes)} → ${formatBytes(stats.outBytes)} (-${String(pct)}%, ~${formatTokens(stats.savedTokens)} tok saved), ${(stats.compressMs / 1000).toFixed(1)} s`,
+      `compress   : ${String(stats.compressions)} calls, ${formatBytes(stats.inBytes)} → ${formatBytes(stats.outBytes)} (${pct}, ~${tokenSavings(tokenValue)}${legacy ? ' (legacy measure)' : ''}), ${(stats.compressMs / 1000).toFixed(1)} s`,
       `rewrite    : ${String(counters.calls)} calls, ${String(counters.fallbacks)} fallback${counters.learned.length === 0 ? '' : `, learned ${counters.learned.join(', ')}`}`,
       `guard      : ${String(counters.guards ?? 0)} rejected as unsafe`,
       `skipped    : ${Object.entries(stats.skipped).map(([reason, count]) => `${reason} ${String(count)}`).join(', ')}`,
@@ -383,8 +475,10 @@ export function createStats(seed: Record<string, unknown> = {}) {
     ]
     if (lifetime !== undefined) {
       if (lifetime.compressions > 0) {
+        const lifetimeLegacy = lifetime.measureVersion !== MEASURE_VERSION
+        const lifetimeTokenValue = lifetimeLegacy ? lifetime.savedTokens : lifetime.netSavedTokens
         lines.push(
-          `lifetime   : ${String(lifetime.compressions)} compressions, ${formatBytes(lifetime.inBytes)} → ${formatBytes(lifetime.outBytes)}, ~${formatTokens(lifetime.savedTokens)} tok saved (updated ${lifetime.updatedAt})`,
+          `lifetime   : ${String(lifetime.compressions)} compressions, ${formatBytes(lifetime.inBytes)} → ${formatBytes(lifetime.outBytes)}, ~${tokenSavings(lifetimeTokenValue)}${lifetimeLegacy ? ' (legacy measure)' : ''} (updated ${lifetime.updatedAt})`,
         )
         lines.push(
           `lifetime   : ${String(lifetime.rewrites)} rewrites, ${String(lifetime.fallbacks)} fallback, ${String(lifetime.guards)} guard rejection(s)`,
@@ -397,8 +491,9 @@ export function createStats(seed: Record<string, unknown> = {}) {
       lines.push('by tool    :')
       const rows = [...stats.byTool.entries()].sort((a, b) => b[1].inBytes - a[1].inBytes)
       for (const [name, tool] of rows) {
+        const toolValue = legacy ? tool.savedTokens : tool.netSavedTokens
         lines.push(
-          `  ${name.padEnd(16)} ${String(tool.calls).padStart(3)} calls  ${formatBytes(tool.inBytes)} → ${formatBytes(tool.outBytes)}  ~${formatTokens(tool.savedTokens)} tok`,
+          `  ${name.padEnd(16)} ${String(tool.calls).padStart(3)} calls  ${formatBytes(tool.inBytes)} → ${formatBytes(tool.outBytes)}  ~${formatTokens(toolValue)} tok`,
         )
       }
     }
@@ -423,6 +518,8 @@ export function createStats(seed: Record<string, unknown> = {}) {
           outBytes: stats.outBytes,
           savedBytes: stats.inBytes - stats.outBytes,
           savedTokens: stats.savedTokens,
+          netSavedTokens: stats.netSavedTokens,
+          measureVersion: stats.measureVersion,
           ms: Math.round(stats.compressMs),
           byTool: Object.fromEntries(stats.byTool),
         },
@@ -468,6 +565,8 @@ export function createStats(seed: Record<string, unknown> = {}) {
       inBytes: stats.inBytes,
       outBytes: stats.outBytes,
       savedTokens: stats.savedTokens,
+      netSavedTokens: stats.netSavedTokens,
+      measureVersion: stats.measureVersion,
       ms: Math.round(stats.compressMs),
       ratio: stats.inBytes === 0 ? 0 : Math.max(0, Math.min(1, 1 - stats.outBytes / stats.inBytes)),
       rewrites: stats.rewrites,
@@ -488,6 +587,8 @@ export function createStats(seed: Record<string, unknown> = {}) {
     recordSkipped,
     recordError,
     recordRewrite,
+    recordRecall,
+    lastRecall,
     serializeSessions,
     formatLines,
     formatReport,

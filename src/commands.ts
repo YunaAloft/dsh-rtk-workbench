@@ -2,11 +2,11 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { Config } from './config'
 import { describeRun, runRtk } from './rtk/exec'
 import { platformSupport } from './rtk/bundled'
-import { isWorthRewriting, verbOf } from './rtk/rewrite'
+import { isWorthRewriting, verbOf, windowsGrepEscapeRisk } from './rtk/rewrite'
 import { verifyRewrite } from './rtk/verify'
 import { AWARENESS_SECTION_NAME } from './awareness'
 import { decideTool, dialectOf } from './toolmap'
-import type { RewriteCounters } from './stats'
+import type { RecallPointer, RewriteCounters } from './stats'
 import type { LifetimeTotals } from './stats-file'
 
 /** One command outcome, matching the host's `CommandResult` union. */
@@ -81,6 +81,8 @@ export interface CommandContext {
   }
   readonly env: NodeJS.ProcessEnv
   readonly timeoutMs: number
+  /** Runtime platform override for explain/prefilter tests. */
+  readonly platform?: NodeJS.Platform | string
   /** Injectable rtk runner (tests); defaults to the real spawn. */
   readonly run?: typeof runRtk
   readonly patched: () => readonly string[]
@@ -94,6 +96,8 @@ export interface CommandContext {
   }
   /** Rewrite counters that live in the rewrite layer. */
   readonly rewrites: () => RewriteCounters
+  /** Latest memory-only recovery pointer for the calling session. */
+  readonly lastRecall?: (agent: unknown) => RecallPointer | undefined
   /** Cross-restart totals; `undefined` when `statsPersist` is off. */
   readonly lifetime: () => LifetimeTotals | undefined
   /** How many results a downstream listener had already transformed. */
@@ -112,9 +116,9 @@ export interface CommandContext {
 /** Short ghost hint; subcommands must also appear in HELP (tested). */
 export const COMMAND_HINT = 'help · status · on/off <switch>'
 
-/** Appended to `/rtk gain` output; remove once rtk ships #5111 and #5125. */
+/** Appended to `/rtk gain` output; remove only after measuring that the bias is gone. */
 const GAIN_CAVEAT =
-  'rtk 1.3.0 的 rtk-wide 统计有两个已知偏差：shadow 规则把 stderr 记成节省；headline 只对输入 token 限幅。本会话数字以 /rtk status 为准。'
+  '当前内置 rtk 的 rtk-wide 统计有两个已知偏差：shadow 规则把 stderr 记成节省；headline 只对输入 token 限幅。本会话数字以 /rtk status 为准。'
 
 export const HELP = [
   'rtk-workbench — /rtk <subcommand>',
@@ -124,7 +128,7 @@ export const HELP = [
   '  explain <cmd>  why a command would (not) be rewritten, via rtk hook check',
   '  doctor         deep self-check: binary, pipeline, round trip, recall, trust',
   '  gain           forward to `rtk gain` (rtk-wide totals, not this session)',
-  '  recall <hash>  restore output rtk elided',
+  '  recall <hash|last>  restore output rtk elided (last = this session\'s latest)',
   '  on|off <rewrite|compress|ui>   toggle a switch for this session',
   '  help [topic]   this list, or one topic: pipeline, sandbox, recovery, config',
 ].join('\n')
@@ -157,7 +161,8 @@ export const HELP_TOPICS: Readonly<Record<string, string>> = {
     'recovery — getting the original back',
     '  1. rtk recall <hash> from a result that shows the hint (the user can run /rtk recall <hash>).',
     '  2. A [rtk] original saved: <path> line means the text was spilled; read that path.',
-    '  3. If recall fails with a store error, the shell is sandboxed away from the database.',
+    '  3. /rtk recall last reuses this session\'s latest hash or reports the latest spill path.',
+    '  4. If recall fails with a store error, the shell is sandboxed away from the database.',
   ].join('\n'),
   config: [
     'config — where knobs live',
@@ -418,12 +423,24 @@ export function createCommandHandler(context: CommandContext) {
     const counters = context.rewrites()
     const verb = verbOf(command) ?? ''
     const excluded = verb !== '' && config.rewriteExcludeCommands.includes(verb)
+    const platform = context.platform ?? process.platform
+    const eligible = isWorthRewriting(
+      command,
+      dialectOf(config.rewriteTools[0] ?? 'bash'),
+      new Set(config.rewriteExcludeCommands),
+      platform,
+    )
+    const prefilter = eligible
+      ? 'eligible'
+      : windowsGrepEscapeRisk(command, platform)
+        ? 'deferred locally (Windows grep backslash escape risk)'
+        : 'deferred locally'
     const local = [
       `command    : ${command}`,
       `verb       : ${verb === '' ? '(none)' : verb}`,
       `excluded   : ${excluded ? 'yes (rewriteExcludeCommands)' : 'no'}`,
       `learned    : ${counters.learned.includes(verb) ? 'yes (rtk failed earlier this session)' : 'no'}`,
-      `pre-filter : ${isWorthRewriting(command, dialectOf(config.rewriteTools[0] ?? 'bash'), new Set(config.rewriteExcludeCommands)) ? 'eligible' : 'deferred locally'}`,
+      `pre-filter : ${prefilter}`,
     ]
     const check = await run(binary, ['hook', 'check', '--agent', 'claude', command], {
       timeoutMs: Math.max(context.timeoutMs, 5000),
@@ -491,7 +508,18 @@ export function createCommandHandler(context: CommandContext) {
       case 'gain':
         return await forward(['gain'], 'rtk gain', GAIN_CAVEAT)
       case 'recall':
-        if (rest.length === 0) return { kind: 'error', text: 'usage: /rtk recall <hash>' }
+        if (rest.length === 0) return { kind: 'error', text: 'usage: /rtk recall <hash|last>' }
+        if (rest[0] === 'last') {
+          const pointer = context.lastRecall?.(invocation.agent)
+          if (pointer === undefined || (pointer.hash === undefined && pointer.spill === undefined)) {
+            return { kind: 'error', text: 'no recoverable output in this session（本会话没有可恢复记录）' }
+          }
+          if (pointer.hash !== undefined) return await forward(['recall', pointer.hash], 'rtk recall')
+          return {
+            kind: 'success',
+            text: `[rtk] original saved: ${pointer.spill ?? ''} — use the read tool on this path (kept for this session only)`,
+          }
+        }
         return await forward(['recall', rest[0] ?? ''], 'rtk recall')
       case 'on':
       case 'off': {

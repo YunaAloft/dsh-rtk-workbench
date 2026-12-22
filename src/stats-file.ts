@@ -20,6 +20,7 @@ import { rename, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import path from 'node:path'
 import type { SessionRecord } from './stats'
+import { MEASURE_VERSION } from './tokens'
 
 /** Shape of one written ledger. */
 export interface LifetimeTotals {
@@ -27,6 +28,8 @@ export interface LifetimeTotals {
   inBytes: number
   outBytes: number
   savedTokens: number
+  netSavedTokens: number
+  measureVersion: number
   rewrites: number
   fallbacks: number
   guards: number
@@ -41,6 +44,7 @@ export type LifetimeEvent =
       readonly inBytes: number
       readonly outBytes: number
       readonly savedTokens: number
+      readonly netSavedTokens?: number
     }
   | { readonly kind: 'rewrite' }
   | { readonly kind: 'fallback' }
@@ -63,6 +67,9 @@ export interface LifetimeStoreOptions {
   readonly sessionLimit?: number
   /** Sessions older than this are dropped; defaults to {@link SESSION_MAX_AGE_MS}. */
   readonly sessionMaxAgeMs?: number
+  /** Injectable atomic-write primitives (tests simulate a failed flush). */
+  readonly writeFile?: (file: string, data: string, encoding: 'utf8') => Promise<void>
+  readonly rename?: (oldPath: string, newPath: string) => Promise<void>
 }
 
 /** Ledger format version; a future incompatible shape bumps it. */
@@ -86,6 +93,8 @@ function emptyTotals(now: number): LifetimeTotals {
     inBytes: 0,
     outBytes: 0,
     savedTokens: 0,
+    netSavedTokens: 0,
+    measureVersion: MEASURE_VERSION,
     rewrites: 0,
     fallbacks: 0,
     guards: 0,
@@ -96,6 +105,11 @@ function emptyTotals(now: number): LifetimeTotals {
 /** Coerce one field to a non-negative finite number. */
 function count(value: unknown): number {
   return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0
+}
+
+/** Coerce a signed persisted field (net savings may be negative). */
+function signedCount(value: unknown): number {
+  return typeof value === 'number' && Number.isFinite(value) ? value : 0
 }
 
 /**
@@ -117,12 +131,15 @@ function readLedger(file: string): { totals: LifetimeTotals; sessions: Record<st
   const sessions = record.sessions !== null && typeof record.sessions === 'object' && !Array.isArray(record.sessions)
     ? record.sessions as Record<string, unknown>
     : {}
+  const measureVersion = record.measureVersion === MEASURE_VERSION ? MEASURE_VERSION : 1
   return {
     totals: {
       compressions: count(record.compressions),
       inBytes: count(record.inBytes),
       outBytes: count(record.outBytes),
       savedTokens: count(record.savedTokens),
+      netSavedTokens: measureVersion === MEASURE_VERSION ? signedCount(record.netSavedTokens) : 0,
+      measureVersion,
       rewrites: count(record.rewrites),
       fallbacks: count(record.fallbacks),
       guards: count(record.guards),
@@ -162,13 +179,27 @@ export function createLifetimeStore(options: LifetimeStoreOptions) {
   const flushEvery = options.flushEvery ?? 25
   const sessionLimit = options.sessionLimit ?? SESSION_LIMIT
   const sessionMaxAgeMs = options.sessionMaxAgeMs ?? SESSION_MAX_AGE_MS
+  const write = options.writeFile ?? writeFile
+  const replace = options.rename ?? rename
   let totals: LifetimeTotals | undefined
   let sessions: Record<string, SessionRecord> = {}
-  let dirty = false
+  let revision = 0
+  let durableRevision = 0
   let pending = 0
   let lastFlush = 0
+  let timer: ReturnType<typeof setInterval> | undefined
+  let disposed = false
   /** Serialises writes so two flushes never interleave their renames. */
   let chain: Promise<void> = Promise.resolve()
+
+  /** Start the idle-flush timer once persistence has loaded. */
+  function startTimer(): void {
+    if (!options.enabled || disposed || timer !== undefined || flushIntervalMs <= 0) return
+    timer = setInterval(() => {
+      if (revision > durableRevision) void flush()
+    }, flushIntervalMs)
+    timer.unref?.()
+  }
 
   /**
    * Load the previous ledger once, synchronously.
@@ -183,6 +214,7 @@ export function createLifetimeStore(options: LifetimeStoreOptions) {
     totals = loaded?.totals ?? emptyTotals(now())
     sessions = pruneSessions(loaded?.sessions ?? {}, now(), sessionLimit, sessionMaxAgeMs)
     lastFlush = now()
+    startTimer()
   }
 
   /** Record one event; schedules a flush when the policy says so. */
@@ -197,6 +229,13 @@ export function createLifetimeStore(options: LifetimeStoreOptions) {
         ledger.inBytes += event.inBytes
         ledger.outBytes += event.outBytes
         ledger.savedTokens += event.savedTokens
+        if (ledger.measureVersion !== MEASURE_VERSION) {
+          // Do not pretend old compression-only totals were net totals: the new
+          // net counter starts from zero on the first new-accounting event.
+          ledger.measureVersion = MEASURE_VERSION
+          ledger.netSavedTokens = 0
+        }
+        ledger.netSavedTokens += event.netSavedTokens ?? event.savedTokens
         break
       case 'rewrite':
         ledger.rewrites += 1
@@ -208,34 +247,50 @@ export function createLifetimeStore(options: LifetimeStoreOptions) {
         ledger.guards += 1
         break
     }
-    dirty = true
+    revision += 1
     pending += 1
     if (pending >= flushEvery || now() - lastFlush >= flushIntervalMs) void flush()
   }
 
   /** Persist the current totals and session map; failures are silent by design. */
   async function flush(): Promise<void> {
-    if (!options.enabled || !dirty || totals === undefined) return
+    if (!options.enabled) return
+    load()
+    if (totals === undefined) return
+    if (revision === durableRevision) {
+      await chain
+      return
+    }
+    const targetRevision = revision
     const snapshot: LifetimeTotals = { ...totals, updatedAt: new Date(now()).toISOString() }
     // Pull the sessions at flush time so the hot path never serialises them.
-    if (options.sessions !== undefined) sessions = pruneSessions(options.sessions(), now(), sessionLimit, sessionMaxAgeMs)
-    dirty = false
-    pending = 0
+    const sessionSnapshot = options.sessions === undefined
+      ? undefined
+      : pruneSessions(options.sessions(), now(), sessionLimit, sessionMaxAgeMs)
     lastFlush = now()
-    totals = snapshot
-    chain = chain.then(async () => {
+    const job = chain.then(async () => {
+      if (targetRevision <= durableRevision) return
       try {
         mkdirSync(path.dirname(options.file), { recursive: true })
         const temporary = `${options.file}.${String(process.pid)}.tmp`
-        const document = { version: LIFETIME_VERSION, ...snapshot, sessions }
-        await writeFile(temporary, `${JSON.stringify(document, null, 2)}\n`, 'utf8')
-        await rename(temporary, options.file)
+        const document = {
+          version: LIFETIME_VERSION,
+          ...snapshot,
+          sessions: sessionSnapshot ?? sessions,
+        }
+        await write(temporary, `${JSON.stringify(document, null, 2)}\n`, 'utf8')
+        await replace(temporary, options.file)
+        durableRevision = Math.max(durableRevision, targetRevision)
+        pending = Math.max(0, revision - durableRevision)
+        if (sessionSnapshot !== undefined) sessions = sessionSnapshot
+        if (totals !== undefined && revision === targetRevision) totals.updatedAt = snapshot.updatedAt
       } catch {
-        // A read-only home or a locked file: keep the in-memory totals, retry on
-        // the next flush. Counters are nice to have, tool calls are not.
+        // A read-only home or a locked file: keep dirty state and retry on the
+        // next timer tick or event. Counters are nice; tool calls are not.
       }
     })
-    await chain
+    chain = job
+    await job
   }
 
   /** The totals to display, or `undefined` when persistence is off. */
@@ -254,7 +309,13 @@ export function createLifetimeStore(options: LifetimeStoreOptions) {
 
   /** Flush and stop: called from the plugin's dispose effect. */
   async function dispose(): Promise<void> {
+    disposed = true
+    if (timer !== undefined) {
+      clearInterval(timer)
+      timer = undefined
+    }
     await flush()
+    await chain
   }
 
   return { load, record, flush, snapshot, sessionsSnapshot, dispose, file: options.file }

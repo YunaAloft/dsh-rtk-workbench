@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { isRtkInvocation, isWorthRewriting, rewriteInvocation, verbOf } from '../src/rtk/rewrite'
+import { isRtkInvocation, isWorthRewriting, rewriteInvocation, verbOf, windowsGrepEscapeRisk } from '../src/rtk/rewrite'
 
 describe('isRtkInvocation', () => {
   it('recognises the shapes a shell can put around the binary', () => {
@@ -62,6 +62,27 @@ describe('pre-filter recursion guard', () => {
     expect(isWorthRewriting('command grep -rn X a && git status')).toBe(true)
     expect(isWorthRewriting('env FOO=1 rtk git status')).toBe(false)
     expect(isWorthRewriting('env FOO=1 git status')).toBe(true)
+  })
+})
+
+describe('Windows grep backslash guard', () => {
+  it('defers grep with backslash escapes on Windows only, including a transparent wrapper', () => {
+    const escaped = "grep -n 'a\\*b' t.txt"
+    expect(windowsGrepEscapeRisk(escaped, 'win32')).toBe(true)
+    expect(windowsGrepEscapeRisk(escaped, 'linux')).toBe(false)
+    expect(windowsGrepEscapeRisk("grep -E 'foo\\(' p.txt", 'win32')).toBe(true)
+    expect(windowsGrepEscapeRisk("env FOO=1 grep -n 'a\\*b' t.txt", 'win32')).toBe(true)
+    expect(windowsGrepEscapeRisk("grep -n 'a\\*b' t.txt && git status", 'win32')).toBe(true)
+    expect(isWorthRewriting(escaped, 'posix', new Set(), 'win32')).toBe(false)
+    expect(isWorthRewriting(escaped, 'posix', new Set(), 'linux')).toBe(true)
+  })
+
+  it('leaves plain grep, rg and non-Windows commands eligible', () => {
+    expect(windowsGrepEscapeRisk('grep -n TODO src', 'win32')).toBe(false)
+    expect(windowsGrepEscapeRisk("rg 'a\\*b' src", 'win32')).toBe(false)
+    expect(isWorthRewriting('grep -n TODO src', 'posix', new Set(), 'win32')).toBe(true)
+    expect(isWorthRewriting("rg 'a\\*b' src", 'posix', new Set(), 'win32')).toBe(true)
+    expect(isWorthRewriting('git status', 'posix', new Set(), 'win32')).toBe(true)
   })
 })
 

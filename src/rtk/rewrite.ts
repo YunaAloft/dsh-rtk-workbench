@@ -296,6 +296,41 @@ const BUILTIN_ONLY = new Set([
  */
 const SHELL_KEYWORD_PREFIXES = new Set(['command', 'builtin', 'exec'])
 
+const WINDOWS_GREP_WRAPPER_HEADS = new Set(['env', 'timeout', 'time', 'nohup', 'nice', 'uv', 'nocorrect', 'noglob'])
+
+/**
+ * Whether a command contains a Windows `grep` segment whose arguments rely on
+ * backslash escapes.
+ *
+ * rtk 1.4.0's Windows child argv encoding drops those backslashes when spawning
+ * Git for Windows' MSYS grep, silently changing the pattern (upstream #5579,
+ * fixed by #5580 when released). Until the bundled engine includes the fix,
+ * deferring the rewrite is safer than returning wrong matches. Other platforms
+ * and plain `grep` invocations without backslashes are unaffected.
+ *
+ * @param command - candidate shell command.
+ * @param platform - runtime platform (injectable for tests).
+ */
+export function windowsGrepEscapeRisk(
+  command: string,
+  platform: NodeJS.Platform | string = process.platform,
+): boolean {
+  if (platform !== 'win32') return false
+  return splitSegments(command).some((segment) => {
+    if (!segment.includes('\\')) return false
+    const stripped = stripEnvAssignments(segment)
+    const first = firstWord(stripped)
+    if (commandBase(first).toLowerCase() === 'grep') return true
+    if (!WINDOWS_GREP_WRAPPER_HEADS.has(first.toLowerCase())) return false
+    // A transparent wrapper can move grep behind its own flags/assignments.
+    // Match a grep token conservatively anywhere after the wrapper head.
+    return stripped
+      .split(/\s+/)
+      .slice(1)
+      .some((token) => commandBase(token.replace(/^['"]|['"]$/g, '')).toLowerCase() === 'grep')
+  })
+}
+
 /**
  * Cheap pre-filter, mirroring the rule the mature community implementations use:
  * skip only when *every* segment is uninteresting — a shell builtin, an excluded
@@ -305,12 +340,15 @@ const SHELL_KEYWORD_PREFIXES = new Set(['command', 'builtin', 'exec'])
  * @param command - candidate command string.
  * @param dialect - shell dialect the tool speaks; PowerShell defers on its own grammar.
  * @param exclude - command words that must not justify a rewrite (default: none).
+ * @param platform - runtime platform; injectable for tests.
  */
 export function isWorthRewriting(
   command: string,
   dialect: Dialect = 'posix',
   exclude: ReadonlySet<string> = new Set(),
+  platform: NodeJS.Platform | string = process.platform,
 ): boolean {
+  if (windowsGrepEscapeRisk(command, platform)) return false
   const segments = splitSegments(command)
   if (segments.length === 0) return false
   return segments.some((segment) => {

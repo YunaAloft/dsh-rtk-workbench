@@ -9,7 +9,7 @@
  */
 
 import { formatBytes } from '../format'
-import { formatTokens } from '../tokens'
+import { formatTokens, MEASURE_VERSION } from '../tokens'
 
 /** Visual state of the pill. */
 export type Tone = 'ok' | 'warn' | 'off'
@@ -21,6 +21,7 @@ export interface ToolRow {
   readonly inBytes: number
   readonly outBytes: number
   readonly savedTokens: number
+  readonly netSavedTokens: number
 }
 
 /** One observed result. */
@@ -41,6 +42,8 @@ export interface SessionView {
   readonly inBytes: number
   readonly outBytes: number
   readonly savedTokens: number
+  readonly netSavedTokens: number
+  readonly measureVersion: number
   readonly ms: number
   readonly ratio: number
   /** Applied rewrites for this session (persisted across restarts). */
@@ -56,6 +59,8 @@ export interface LifetimeView {
   readonly inBytes: number
   readonly outBytes: number
   readonly savedTokens: number
+  readonly netSavedTokens: number
+  readonly measureVersion: number
   readonly rewrites: number
   readonly fallbacks: number
   readonly guards: number
@@ -121,6 +126,7 @@ function sessionOf(value: unknown): SessionView | null {
           inBytes: num(entry.inBytes),
           outBytes: num(entry.outBytes),
           savedTokens: num(entry.savedTokens),
+          netSavedTokens: num(entry.netSavedTokens),
         }
       })
     : []
@@ -143,6 +149,8 @@ function sessionOf(value: unknown): SessionView | null {
     inBytes: num(raw.inBytes),
     outBytes: num(raw.outBytes),
     savedTokens: num(raw.savedTokens),
+    netSavedTokens: num(raw.netSavedTokens),
+    measureVersion: num(raw.measureVersion, 1),
     ms: num(raw.ms),
     ratio: num(raw.ratio),
     rewrites: num(raw.rewrites),
@@ -160,6 +168,8 @@ function lifetimeOf(value: unknown): LifetimeView | null {
     inBytes: num(raw.inBytes),
     outBytes: num(raw.outBytes),
     savedTokens: num(raw.savedTokens),
+    netSavedTokens: num(raw.netSavedTokens),
+    measureVersion: num(raw.measureVersion, 1),
     rewrites: num(raw.rewrites),
     fallbacks: num(raw.fallbacks),
     guards: num(raw.guards),
@@ -433,7 +443,14 @@ export function pillText(
     calls: session.compressions,
     rewrites: session.rewrites,
   })
-  const saved = t('pill.saved', { tokens: formatTokens(session.savedTokens) })
+  const savedTokens = session.measureVersion >= MEASURE_VERSION ? session.netSavedTokens : session.savedTokens
+  if (savedTokens < 0) {
+    return {
+      primary: t('pill.extra', { tokens: formatTokens(Math.abs(savedTokens)) }),
+      secondary,
+    }
+  }
+  const saved = t('pill.saved', { tokens: formatTokens(savedTokens) })
   const reductionText = reduction(session.ratio)
   return {
     primary: `${saved} · ${reductionText}`,
@@ -579,6 +596,7 @@ export function panelSections(
     else if (session.rewrites > 0) notes.push(t('panel.noteRewritten'))
     else if (dominantSkip(session) === 'size') notes.push(t('panel.noteTooSmall'))
     else notes.push(t('panel.noteNothing'))
+    if (session.measureVersion < MEASURE_VERSION) notes.push(t('panel.legacyMeasure'))
     notes.push(t('panel.noteScope'))
   }
   const sessionRows: PanelRow[] = []
@@ -596,7 +614,12 @@ export function panelSections(
       sessionRows.push({ label: t('panel.noCompressionRecord'), value: '' })
     }
   } else {
-    sessionRows.push({ label: t('panel.savedTokens'), value: `≈${formatTokens(session.savedTokens)} tok` })
+    const savedTokens = session.measureVersion >= MEASURE_VERSION ? session.netSavedTokens : session.savedTokens
+    sessionRows.push({
+      label: t(savedTokens < 0 ? 'panel.extraTokens' : 'panel.savedTokens'),
+      value: `≈${formatTokens(Math.abs(savedTokens))} tok`,
+      ...(savedTokens < 0 ? { tone: 'warn' as const } : {}),
+    })
     sessionRows.push({
       label: t('panel.savedBytes'),
       value: `${formatBytes(session.inBytes)} → ${formatBytes(session.outBytes)} · ${t('panel.reduction')} ${String(percentOf(session.ratio))}%`,
@@ -630,8 +653,16 @@ export function panelSections(
     rows: view.persist.enabled
       ? view.lifetime === null || view.lifetime.compressions === 0
         ? [{ label: t('panel.nothingYet'), value: '' }]
-        : [
-            { label: t('panel.savedTokens'), value: `≈${formatTokens(view.lifetime.savedTokens)} tok` },
+        : (() => {
+            const savedTokens = view.lifetime.measureVersion >= MEASURE_VERSION
+              ? view.lifetime.netSavedTokens
+              : view.lifetime.savedTokens
+            return [
+              {
+                label: t(savedTokens < 0 ? 'panel.extraTokens' : 'panel.savedTokens'),
+                value: `≈${formatTokens(Math.abs(savedTokens))} tok`,
+                ...(savedTokens < 0 ? { tone: 'warn' as const } : {}),
+              },
             {
               label: t('panel.calls'),
               value: t('panel.lifetimeValue', {
@@ -639,7 +670,8 @@ export function panelSections(
                 rewrites: view.lifetime.rewrites,
               }),
             },
-          ]
+          ] as PanelRow[]
+          })()
       : [{ label: t('panel.persistenceOff'), value: '' }],
   }
 
@@ -648,10 +680,13 @@ export function panelSections(
     rows:
       session === null || session.byTool.length === 0
         ? [{ label: t('panel.none'), value: '' }]
-        : session.byTool.slice(0, 8).map((row) => ({
-            label: row.name,
-            value: `${row.calls}× · ≈${formatTokens(row.savedTokens)} tok · ${formatBytes(row.inBytes)} → ${formatBytes(row.outBytes)}`,
-          })),
+        : session.byTool.slice(0, 8).map((row) => {
+            const tokens = session.measureVersion >= MEASURE_VERSION ? row.netSavedTokens : row.savedTokens
+            return {
+              label: row.name,
+              value: `${row.calls}× · ≈${formatTokens(tokens)} tok · ${formatBytes(row.inBytes)} → ${formatBytes(row.outBytes)}`,
+            }
+          }),
   }
 
   const recent: PanelSection = {

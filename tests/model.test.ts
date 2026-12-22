@@ -41,12 +41,14 @@ function payload(overrides: Record<string, unknown> = {}): unknown {
       inBytes: 100_000,
       outBytes: 19_000,
       savedTokens: 12_400,
+      netSavedTokens: 12_400,
+      measureVersion: 2,
       ms: 1400,
       ratio: 0.81,
       rewrites: 3,
       skipped: { size: 9, scope: 4, marked: 0, payload: 0, ptc: 3, noop: 2 },
       errors: { rtk: 0, timeout: 0 },
-      byTool: [{ name: 'bash', calls: 12, inBytes: 100_000, outBytes: 19_000, savedTokens: 12_400 }],
+      byTool: [{ name: 'bash', calls: 12, inBytes: 100_000, outBytes: 19_000, savedTokens: 12_400, netSavedTokens: 12_400 }],
       recent: [{ at: 1_760_000_000_000, tool: 'bash', kind: 'compress', savedTokens: 900, ratio: 0.9 }],
       updatedAt: 1_760_000_000_000,
     },
@@ -55,6 +57,8 @@ function payload(overrides: Record<string, unknown> = {}): unknown {
       inBytes: 1_000_000,
       outBytes: 100_000,
       savedTokens: 220_000,
+      netSavedTokens: 220_000,
+      measureVersion: 2,
       rewrites: 7,
       fallbacks: 1,
       guards: 2,
@@ -71,6 +75,8 @@ describe('readStatus', () => {
     const view = readStatus(payload())
     expect(view?.binary.source).toBe('bundled')
     expect(view?.session?.savedTokens).toBe(12_400)
+    expect(view?.session?.netSavedTokens).toBe(12_400)
+    expect(view?.session?.measureVersion).toBe(2)
     expect(view?.session?.byTool[0]?.name).toBe('bash')
     expect(view?.lifetime?.compressions).toBe(42)
   })
@@ -182,6 +188,19 @@ describe('pillText', () => {
     expect(text.secondary).toContain('3 次改写')
   })
 
+  it('shows a negative net saving as extra tokens instead of negative savings', () => {
+    const base = (payload() as { session: Record<string, unknown> }).session
+    const loss = readStatus(payload({ session: { ...base, netSavedTokens: -1_500, savedTokens: 2_000 } }))
+    expect(pillText(loss, undefined, translate('zh'), 's1').primary).toBe('多花 1.5k tok')
+    expect(pillText(loss, undefined, translate('en'), 's1').primary).toBe('cost 1.5k extra tok')
+  })
+
+  it('uses the legacy field and marks old records without measureVersion', () => {
+    const base = (payload() as { session: Record<string, unknown> }).session
+    const legacy = readStatus(payload({ session: { ...base, measureVersion: 1, netSavedTokens: 0, savedTokens: 12_400 } }))
+    expect(pillText(legacy, undefined, translate('zh'), 's1').primary).toBe('省 12.4k tok · ↓81%')
+  })
+
   it('splits the saved headline so narrow screens can drop the tail', () => {
     const text = pillText(readStatus(payload()), undefined, translate('zh'))
     expect(text.split).toEqual({ saved: '省 12.4k tok', separator: '·', reduction: '↓81%' })
@@ -271,9 +290,28 @@ describe('panelSections', () => {
     expect(skippedRow?.value).toContain('被动工具 3 次')
     expect(skippedRow?.value).toContain('试压不划算 2 次')
     expect(session?.note).toContain('压缩已生效')
-    expect(session?.note).toContain('省量只统计压缩这一半')
+    expect(session?.note).toContain('省量按原始输出到最终文本的净估算')
     expect(sections[3]?.rows[0]?.label).toBe('bash')
     expect(sections[4]?.rows[0]?.value).toContain('↓90%')
+  })
+
+  it('prefers net savings in current records and flags a negative net', () => {
+    const base = (payload() as { session: Record<string, unknown> }).session
+    const net = readStatus(payload({ session: { ...base, savedTokens: 12_400, netSavedTokens: 9_900 } }))
+    const positive = panelSections(net, undefined, translate('zh'))[1]
+    expect(positive?.rows[0]).toMatchObject({ label: '省下', value: '≈9.9k tok' })
+
+    const loss = readStatus(payload({ session: { ...base, savedTokens: 2_000, netSavedTokens: -300 } }))
+    const negative = panelSections(loss, undefined, translate('zh'))[1]
+    expect(negative?.rows[0]).toMatchObject({ label: '多花', value: '≈300 tok', tone: 'warn' })
+  })
+
+  it('marks old persisted records as the legacy compression-only measure', () => {
+    const base = (payload() as { session: Record<string, unknown> }).session
+    const legacy = readStatus(payload({ session: { ...base, measureVersion: 1, netSavedTokens: 0 } }))
+    const session = panelSections(legacy, undefined, translate('zh'))[1]
+    expect(session?.rows[0]?.value).toBe('≈12.4k tok')
+    expect(session?.note).toContain('旧口径记录')
   })
 
   it('shows the fetch error before the first document', () => {
@@ -340,7 +378,7 @@ describe('panelSections', () => {
     const section = panelSections(readStatus(payload({ session: zero })), undefined, translate('zh'))[1]
     expect(section?.rows.find((row) => row.label === '次数')?.value).toBe('压缩 0 次 · 改写 3 次')
     expect(section?.note).toContain('输出已由改写换成紧凑形态')
-    expect(section?.note).toContain('省量只统计压缩这一半')
+    expect(section?.note).toContain('省量按原始输出到最终文本的净估算')
 
     const noRewrite = { ...zero, rewrites: 0 }
     const empty = panelSections(readStatus(payload({ session: noRewrite })), undefined, translate('zh'))[1]
@@ -411,7 +449,7 @@ describe('zero-explanation copy', () => {
     expect(dictionaries.en['panel.helpZeroTitle']).toBe('Why it shows 0 / very little')
     expect(dictionaries.zh['panel.helpZero']).toContain('两条省钱路径')
     expect(dictionaries.en['panel.helpZero']).toContain('two ways to save')
-    expect(dictionaries.zh['panel.noteScope']).toContain('省量只统计压缩这一半')
-    expect(dictionaries.en['panel.noteScope']).toContain('Savings count only the compression half')
+    expect(dictionaries.zh['panel.noteScope']).toContain('省量按原始输出到最终文本的净估算')
+    expect(dictionaries.en['panel.noteScope']).toContain('Savings are net estimates')
   })
 })
